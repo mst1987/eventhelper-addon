@@ -230,21 +230,24 @@ WoWMock.calendar.calls = {}
 WoWMock.Click(rowOf("eh-6").button)
 expect(not called("UpdateEvent") and not called("ContextMenuEventRemove"), "foreign entry untouched")
 expect(called("CloseEvent"), "foreign entry closed")
-expectEqual(rowOf("eh-6").data.state, "foreign", "foreign state")
-expectEqual(rowOf("eh-6").state:GetText(), "fremder Eintrag", "foreign word")
-expect(not rowOf("eh-6").button:IsShown(), "foreign has no button")
--- "fremder Eintrag" ends after the wait, the button comes back
+-- the refused entry no longer matches by title: the raid is missing and can be created
+expectEqual(rowOf("eh-6").data.state, "missing", "refused hand entry: the raid falls back to missing")
+expectEqual(rowOf("eh-6").state:GetText(), "fehlt", "missing word after the refusal")
+expectEqual(rowOf("eh-6").button:GetText(), "Im Kalender anlegen", "create button after the refusal")
+WoWMock.Run(rowOf("eh-6"), "OnEnter")
+expect(WoWMock.TooltipText(GameTooltip):find("trägt keine EventHelper-Kennung", 1, true), "tooltip names the hand entry")
+-- it stays refused after the wait (for this session)
 local beforeWait = WoWMock.now
 WoWMock.now = beforeWait + Events.OPEN_SECONDS + 1
 refresh()
-expectEqual(rowOf("eh-6").data.state, "changed", "foreign ends after the wait")
-expect(rowOf("eh-6").button:IsShown(), "button back after the wait")
+expectEqual(rowOf("eh-6").data.state, "missing", "still missing after the wait")
 WoWMock.now = beforeWait
 
 -- Slow open: opening, then a second click ---------------------------------------------------
 
 entry6.description = "Alt. " .. Events.Marker("eh-6")
 Events.state.foreign["eh-6"] = nil
+Events.state.rejected = {}
 WoWMock.calendar.openAsync = true
 WoWMock.calendar.openArrived = false
 refresh()
@@ -497,6 +500,52 @@ for _, item in ipairs(WoWMock.CalendarEntries()) do
 end
 expectEqual(blackTemple, 2, "two calendar entries named Black Temple")
 
+-- A hand entry of the same name blocks nothing --------------------------------------------------
+-- "Karazhan" 20:00 entered by hand (no marker), the raid "Karazhan" 19:00 on
+-- the same day: the title match reads as "Zeit geändert", the click finds no
+-- marker, and from then on the raid is missing and can be created; the hand
+-- entry stays untouched.
+
+local kbase = WoWMock.now + 10 * 86400
+local kc = Events.RealmClock(kbase)
+local k19 = kbase - kc.hour * 3600 - kc.minute * 60 + 19 * 3600
+local kday = Events.RealmClock(k19)
+local hand = WoWMock.AddCalendarEvent(kday.year, kday.month, kday.day, {
+    title = "Karazhan", hour = 20, minute = 0, description = "Bitte pünktlich",
+})
+evList[#evList + 1] = { id = "eh-30", title = "Karazhan", startTime = k19, endTime = nil, leader = "", signups = nil,
+    cancelled = false, category = "Raid", server = "", url = "", gameVersion = "" }
+refresh()
+expectEqual(rowOf("eh-30").data.state, "changed", "hand entry first matches by title")
+expectEqual(rowOf("eh-30").state:GetText(), "Zeit geändert", "reads as a time change")
+WoWMock.calendar.calls = {}
+WoWMock.Click(rowOf("eh-30").button)
+expect(not called("UpdateEvent") and not called("ContextMenuEventRemove"), "hand entry not written")
+refresh()
+expectEqual(rowOf("eh-30").data.state, "missing", "refused hand entry: missing, not changed again")
+expectEqual(rowOf("eh-30").button:GetText(), "Im Kalender anlegen", "create offered")
+WoWMock.now = WoWMock.now + Events.OPEN_SECONDS + 1
+refresh()
+expectEqual(rowOf("eh-30").data.state, "missing", "no way back to Aktualisieren after the wait")
+WoWMock.calendar.calls = {}
+WoWMock.Click(rowOf("eh-30").button)
+expectEqual(countCalls("CreateGuildSignUpEvent"), 1, "the raid is created")
+refresh()
+expectEqual(rowOf("eh-30").data.state, "ok", "created 19:00 is in the calendar")
+expectEqual(EHS.db.calendarEvents["eh-30"].hour, 19, "mapped to the new 19:00 entry")
+local karazhan = 0
+for _, item in ipairs(WoWMock.CalendarEntries()) do
+    if item.entry.title == "Karazhan" and item.year == kday.year and item.month == kday.month
+        and item.day == kday.day then
+        karazhan = karazhan + 1
+    end
+end
+expectEqual(karazhan, 2, "hand entry and the new event side by side")
+expectEqual(hand.hour .. ":" .. hand.minute .. " " .. hand.description, "20:0 Bitte pünktlich", "hand entry untouched")
+WoWMock.now = WoWMock.now - Events.OPEN_SECONDS - 1
+evList[#evList] = nil
+refresh()
+
 -- No text is cut off ---------------------------------------------------------------------------
 -- Name and state wrap; every single-line text on the page fits its width
 -- (mock measure: 6 px per byte, colour codes removed).
@@ -535,6 +584,34 @@ for _, w in ipairs(WoWMock.frames) do
     end
 end
 expect(checked > 10, "single-line texts checked: " .. checked)
+
+-- A long name wraps over several lines: its row grows, the text stays inside
+-- it and the next row starts below (no overlap), all within the list area.
+ev4.title = "Gildentreffen mit Verlosung, Gruppenfoto am Brunnen und anschließendem Umtrunk in der Taverne von Shattrath"
+expect(#ev4.title >= 100, "long title: " .. #ev4.title .. " bytes")
+refresh()
+longRow = rowOf("eh-4")
+local layout = EHS.EventsLayout
+expectEqual(longRow.name:GetText(), ev4.title, "long name in full")
+expect(longRow.name:GetStringHeight() > 2 * WoWMock.LINE_HEIGHT, "long name wraps over 3+ lines")
+expect(longRow:GetHeight() > layout.rowHeight, "the row of the long name grows: " .. tostring(longRow:GetHeight()))
+local function topOf(row)
+    local _, _, _, _, y = row:GetPoint()
+    return -(y or 0)
+end
+local list = shown()
+table.sort(list, function(a, b) return topOf(a) < topOf(b) end)
+local bottom = 0
+for i, row in ipairs(list) do
+    local h = row:GetHeight()
+    local need = math.max(row.name:GetStringHeight(), row.state:GetStringHeight()) + layout.rowPad
+    expect(h >= need, ("row %s fits its text: %d >= %d"):format(row.data.id, h, need))
+    expect(h >= layout.rowHeight, "row " .. row.data.id .. " keeps the least height")
+    expect(topOf(row) >= bottom, ("row %d starts below the one before: %d >= %d"):format(i, topOf(row), bottom))
+    bottom = topOf(row) + h
+end
+expect(bottom <= layout.listHeight, ("rows within the list: %d <= %d"):format(bottom, layout.listHeight))
+expect(#list >= 2, "more than one row checked")
 ev4.title = ev4Title
 ev6.startTime = ev6.startTime - 3600
 Events.state.foreign["eh-6"] = nil

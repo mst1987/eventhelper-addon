@@ -244,6 +244,31 @@ function Widget:GetHeight() return self.__height end
 function Widget:GetStringWidth() return #(self.__text or "") * 6 end
 -- kept so a guard spec can find single-line strings that would be cut
 function Widget:SetWordWrap(wrap) self.__wordWrap = wrap end
+-- 14 px per line; a wrapping string with a width breaks between words like the
+-- client (6 px per byte, colour codes removed; a word longer than the width
+-- takes as many lines as it needs)
+WoWMock.LINE_HEIGHT = 14
+function Widget:GetStringHeight()
+    local text = (self.__text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    if text == "" then return 0 end
+    local width = self.__width or 0
+    if self.__wordWrap == false or width <= 0 then return WoWMock.LINE_HEIGHT end
+    local lines, used = 1, 0
+    for word in text:gmatch("%S+") do
+        local w = #word * 6
+        if used == 0 then
+            used = w
+        elseif used + 6 + w <= width then
+            used = used + 6 + w
+        else
+            lines, used = lines + 1, w
+        end
+        while used > width do
+            lines, used = lines + 1, used - width
+        end
+    end
+    return lines * WoWMock.LINE_HEIGHT
+end
 function Widget:SetPoint(point, a, b, c, d)
     self.__points[#self.__points + 1] = { point, a, b, c, d }
 end

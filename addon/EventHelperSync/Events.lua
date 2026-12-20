@@ -71,6 +71,11 @@ local state = {
     open = nil,       -- { id, action = "update"|"delete", at = time(), row }: the one OpenEvent waiting
     ready = nil,      -- { id, action }: open and verified, the second click acts
     foreign = {},     -- [id] = time(): the calendar event has no matching marker
+    -- [day, time and title of a calendar event] = { all = true } (no
+    -- EventHelper marker at all: a hand entry) or { [id] = true } (the marker
+    -- of another raid). Opened and refused once, it never matches those raids
+    -- again this session, so their rows fall back to "fehlt".
+    rejected = {},
     monthAsked = false,
 }
 Events.state = state
@@ -259,16 +264,34 @@ local function entryKey(entry)
     return ("%d-%d-%d#%d"):format(entry.year, entry.month, entry.day, entry.index)
 end
 
+--- The key of a refused calendar event: its day, time and title (the index
+-- of a day shifts when another event comes or goes).
+local function rejectKey(entry)
+    return ("%d-%d-%d %d:%d %s"):format(entry.year, entry.month, entry.day, entry.hour or -1,
+        entry.minute or -1, tostring(entry.title))
+end
+
+--- Whether the calendar event was opened for raid `id` (or for any raid,
+-- when it has no marker at all) and refused.
+local function rejected(entry, id)
+    local r = state.rejected[rejectKey(entry)]
+    return r ~= nil and (r.all or (id ~= nil and r[id])) and true or false
+end
+
 --- The calendar event of `title` on the day of `clock` at hour:minute; with
 -- `loose` the first one of that title at any time. `used` keeps one calendar
--- event from matching two raids. Returns the entry (or nil) and whether the
--- day was unreadable.
-local function findOn(cache, used, clock, title, hour, minute, loose)
+-- event from matching two raids. A loose search skips one refused for raid
+-- `id` (the exact searches keep it: day, time and title all agree). Returns
+-- the entry (or nil), whether the day was unreadable and whether a refused
+-- event was skipped.
+local function findOn(cache, used, clock, title, hour, minute, loose, id)
     local list = dayEvents(cache, clock.year, clock.month, clock.day)
     if not list then return nil, true end
-    local best
+    local best, skipped
     for _, entry in ipairs(list) do
-        if entry.title == title and not used[entryKey(entry)] then
+        local refused = loose and entry.title == title and rejected(entry, id)
+        if refused then skipped = true end
+        if entry.title == title and not used[entryKey(entry)] and not refused then
             if entry.hour == hour and entry.minute == minute then
                 best = entry
                 break
@@ -277,7 +300,7 @@ local function findOn(cache, used, clock, title, hour, minute, loose)
         end
     end
     if best then used[entryKey(best)] = true end
-    return best, false
+    return best, false, skipped
 end
 
 -- ---------------------------------------------------------------------------
@@ -413,8 +436,9 @@ function Events.Rows()
     table.sort(orphans, function(a, b) return a.id < b.id end)
 
     local function look(item, clock, title, hour, minute, loose)
-        local found, miss = findOn(cache, used, clock, title, hour, minute, loose)
+        local found, miss, skipped = findOn(cache, used, clock, title, hour, minute, loose, item.id)
         if miss then item.unreadable = true end
+        if skipped then item.refused = true end
         if found then item.found = found end
         return found
     end
@@ -727,13 +751,22 @@ local function onOpenEvent()
         state.open = nil
         return refresh()
     end
-    local match = openMatches(C, open.row)
+    local match, info = openMatches(C, open.row)
     if match then
         state.ready = { id = open.id, action = open.action }
         state.open = nil
     elseif match == false then
         state.open = nil
         state.foreign[open.id] = t
+        local found = open.row and open.row.found
+        if found then
+            local key = rejectKey(found)
+            local r = state.rejected[key] or {}
+            local described = type(info) == "table" and type(info.description) == "string"
+                and info.description:find("[EH ", 1, true) ~= nil
+            if described then r[open.id] = true else r.all = true end
+            state.rejected[key] = r
+        end
         call(C.CloseEvent)
         if C_Timer and C_Timer.After then pcall(C_Timer.After, OPEN_SECONDS + 1, refresh) end
     end

@@ -25,8 +25,10 @@ local list = {}
 local PAD = 16
 local WIDTH = EHS.MainLayout.pageWidth
 local LIST_WIDTH = WIDTH - 2 * PAD
-local ROW_HEIGHT = 32
+local ROW_HEIGHT = 32      -- the least height; a row grows with a wrapped name or state
+local ROW_PAD = 12         -- room above and below a wrapped text
 local VISIBLE_ROWS = 13
+local LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT
 local ICON_SIZE = 22
 local LIST_TOP = -104
 local ROW_WIDTH = LIST_WIDTH - 6
@@ -52,7 +54,10 @@ local HEADER = {
     { "Kalender", COL.state[1], COL.state[2] },
 }
 
-EHS.EventsLayout = { width = WIDTH, rowHeight = ROW_HEIGHT, visibleRows = VISIBLE_ROWS, columns = COL, rowFont = ROW_FONT }
+EHS.EventsLayout = {
+    width = WIDTH, rowHeight = ROW_HEIGHT, rowPad = ROW_PAD, visibleRows = VISIBLE_ROWS,
+    listHeight = LIST_HEIGHT, columns = COL, rowFont = ROW_FONT,
+}
 
 local WEEKDAY_SHORT = { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" }
 local WEEKDAY_LONG = { "Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag" }
@@ -157,6 +162,10 @@ local function showRowTooltip(owner)
             0.6, 0.6, 0.6, true)
     elseif row.state == "missing" then
         GameTooltip:AddLine("Legt ein Gilden-Event mit Anmeldung an. Die ganze Gilde sieht es.", 1, 1, 1, true)
+        if row.refused then
+            GameTooltip:AddLine("Der Kalender-Eintrag gleichen Namens trägt keine EventHelper-Kennung und bleibt unangetastet.",
+                0.6, 0.6, 0.6, true)
+        end
     end
     if row.ready then
         GameTooltip:AddLine("Eintrag geöffnet und geprüft: noch einmal klicken.", GOLD[1], GOLD[2], GOLD[3], true)
@@ -188,6 +197,13 @@ end
 -- Building
 -- ---------------------------------------------------------------------------
 
+local function cellText(parent, col, justify, wrap)
+    local text = W.text(parent, ROW_FONT, justify)
+    text:SetWidth(col[2])
+    if text.SetWordWrap then text:SetWordWrap(wrap and true or false) end
+    return text
+end
+
 local function buildRow(parent, index)
     local row = CreateFrame("Button", nil, parent)
     row:SetSize(ROW_WIDTH, ROW_HEIGHT)
@@ -195,10 +211,8 @@ local function buildRow(parent, index)
     EHS.Kit.RowBackground(row, index)
 
     local function cell(col, justify, wrap)
-        local text = W.text(row, ROW_FONT, justify)
+        local text = cellText(row, col, justify, wrap)
         text:SetPoint("LEFT", col[1], 0)
-        text:SetWidth(col[2])
-        if text.SetWordWrap then text:SetWordWrap(wrap and true or false) end
         return text
     end
     row.date = cell(COL.date)
@@ -271,12 +285,13 @@ local function build(holder)
 
     frame.list = CreateFrame("Frame", nil, frame)
     frame.list:SetPoint("TOPLEFT", PAD, LIST_TOP)
-    frame.list:SetSize(LIST_WIDTH, VISIBLE_ROWS * ROW_HEIGHT)
+    frame.list:SetSize(LIST_WIDTH, LIST_HEIGHT)
     Kit.Border(frame.list, Kit.C.line)
     frame.list:EnableMouseWheel(true)
     frame.list:SetScript("OnMouseWheel", function(_, delta)
-        local maxOffset = math.max(0, #list - VISIBLE_ROWS)
-        offset = math.max(0, math.min(maxOffset, offset - delta * 3))
+        -- rows differ in height: down only while the last raid is not shown
+        if delta < 0 and frame.atEnd then return end
+        offset = math.max(0, math.min(math.max(0, #list - 1), offset - delta * 3))
         EHS:RefreshEventsUI()
     end)
     for i = 1, VISIBLE_ROWS do rows[i] = buildRow(frame.list, i) end
@@ -319,6 +334,73 @@ local function summaryText(all)
     return ("%d kommende Events: "):format(#all) .. table.concat(parts, ", ")
 end
 
+local function fillRow(row, data_, okRights)
+    local ev = data_.ev
+    row.date:SetText(shortDate(data_.clock))
+    row.time:SetText(clockTime(data_.clock))
+    row.icon:SetTexture((not data_.orphan and Events.IconFor(ev.title)) or DEFAULT_ICON)
+    row.name:SetText(ev.title ~= "" and ev.title or data_.title)
+    row.signups:SetText(tonumber(ev.signups) and tostring(math.floor(ev.signups)) or "-")
+    local def = STATE[data_.state] or STATE.unknown
+    row.state:SetText(Events.StateWord(data_))
+    row.state:SetTextColor(def[2][1], def[2][2], def[2][3])
+    local label = Events.ButtonLabel(data_)
+    if label then
+        row.button:SetLabel(label)
+        row.button:SetActive(okRights and true or false)
+        row.button:Show()
+    else
+        row.button:Hide()
+    end
+    local faded = data_.state == "gone" or data_.state == "started"
+    for _, cell in ipairs({ row.date, row.time, row.icon, row.name, row.signups }) do
+        cell:SetAlpha(faded and 0.5 or 1)
+    end
+end
+
+local function textHeight(text)
+    local ok, height = pcall(text.GetStringHeight, text)
+    return ok and tonumber(height) or 0
+end
+
+--- The height a filled row needs: at least ROW_HEIGHT, more for a name or
+-- state that wraps onto further lines.
+local function rowHeight(row)
+    local text = math.max(textHeight(row.name), textHeight(row.state))
+    return math.max(ROW_HEIGHT, math.ceil(text + ROW_PAD))
+end
+
+--- Fills the rows from list[start + 1] on, one under the other, each as high
+-- as its text needs, until the list area is full. Returns how many rows are
+-- shown and whether the last raid is among them.
+local function layoutRows(start, okRights)
+    local y, count = 0, 0
+    for i = 1, VISIBLE_ROWS do
+        local row = rows[i]
+        local data_ = list[start + i]
+        local height
+        if data_ then
+            fillRow(row, data_, okRights)
+            height = rowHeight(row)
+            -- the first row always shows, later ones only when they fit
+            if count > 0 and y + height > LIST_HEIGHT then data_ = nil end
+        end
+        row.data = data_
+        row.button.data = data_
+        if not data_ then
+            row:Hide()
+        else
+            row:SetHeight(height)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 0, -y)
+            row:Show()
+            y = y + height
+            count = count + 1
+        end
+    end
+    return count, start + count >= #list
+end
+
 function EHS:RefreshEventsUI()
     if not frame or not frame:IsShown() then return end
     local okRows, all, data, loaded = pcall(Events.Rows)
@@ -345,41 +427,20 @@ function EHS:RefreshEventsUI()
         frame.emptyHint:SetText("")
     end
 
-    local maxOffset = math.max(0, #list - VISIBLE_ROWS)
-    if offset > maxOffset then offset = maxOffset end
-    for i = 1, VISIBLE_ROWS do
-        local row = rows[i]
-        local data_ = list[i + offset]
-        row.data = data_
-        row.button.data = data_
-        if not data_ then
-            row:Hide()
-        else
-            local ev = data_.ev
-            row.date:SetText(shortDate(data_.clock))
-            row.time:SetText(clockTime(data_.clock))
-            row.icon:SetTexture((not data_.orphan and Events.IconFor(ev.title)) or DEFAULT_ICON)
-            row.name:SetText(ev.title ~= "" and ev.title or data_.title)
-            row.signups:SetText(tonumber(ev.signups) and tostring(math.floor(ev.signups)) or "-")
-            local def = STATE[data_.state] or STATE.unknown
-            row.state:SetText(Events.StateWord(data_))
-            row.state:SetTextColor(def[2][1], def[2][2], def[2][3])
-            local label = Events.ButtonLabel(data_)
-            if label then
-                row.button:SetLabel(label)
-                row.button:SetActive(okRights and true or false)
-                row.button:Show()
-            else
-                row.button:Hide()
-            end
-            local faded = data_.state == "gone" or data_.state == "started"
-            for _, cell in ipairs({ row.date, row.time, row.icon, row.name, row.signups }) do
-                cell:SetAlpha(faded and 0.5 or 1)
-            end
-            row:Show()
+    if offset > math.max(0, #list - 1) then offset = math.max(0, #list - 1) end
+    local count, atEnd = layoutRows(offset, okRights)
+    -- no empty space at the end: scroll back while the last raid still fits
+    while atEnd and offset > 0 do
+        local fewer, stillEnd = layoutRows(offset - 1, okRights)
+        if not stillEnd then
+            count, atEnd = layoutRows(offset, okRights)
+            break
         end
+        offset, count = offset - 1, fewer
     end
-    frame.listScroll.Set(offset, #list, VISIBLE_ROWS)
+    frame.atEnd = atEnd
+    frame.shownRows = count
+    frame.listScroll.Set(offset, #list, count)
 end
 
 local function upcomingCount()

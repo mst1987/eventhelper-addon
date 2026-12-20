@@ -465,6 +465,95 @@ describe("Server-Leiste und Versionen (Canvas A)", () => {
         expect(page.byId["f-ready"].textContent).toBe("Nichts hochzuladen");
     });
 
+    describe("Kalender-Events", () => {
+        const at = (days, h, m) => {
+            const d = new Date(NOW + days * 86400000);
+            d.setHours(h, m, 0, 0);
+            return Math.floor(d.getTime() / 1000);
+        };
+        const EVENTS = (over = {}) => ({
+            fetching: false, lastFetch: NOW - 1000, generatedAt: T - 100, events: 4, files: ["C:/x"], lastError: null, unsupported: false, changedAt: 0,
+            list: [
+                { id: "a", title: "Hyjal 20er", startTime: at(2, 19, 15), gameVersion: "tbc", cancelled: false },
+                { id: "b", title: "Karazhan", startTime: at(4, 20, 0), gameVersion: "TBC", cancelled: false },
+                { id: "c", title: "Abgesagt", startTime: at(1, 20, 0), gameVersion: "tbc", cancelled: true },
+                { id: "d", title: "Gestern", startTime: T - 86400, gameVersion: "tbc", cancelled: false },
+                { id: "e", title: "Manaforge Omega", startTime: at(3, 20, 0), gameVersion: "forever", cancelled: false },
+            ],
+            ...over,
+        });
+        const evTile = (page) => {
+            const piece = page.byId.tiles.innerHTML.split('<div class="tile"').find((p) => p.includes(">Kalender-Events<"));
+            expect(piece).toBeTruthy();
+            return piece;
+        };
+
+        it("zählt nur kommende, nicht abgesagte Events der gewählten Version und nennt das nächste", async () => {
+            const page = await servers({ events: EVENTS() });
+            const html = evTile(page);
+            expect(html).toContain("2 kommende");
+            expect(html).toContain("Nächster: Hyjal 20er, " + page.run(`eventWhen(${at(2, 19, 15)})`) + " · Stand ");
+            expect(html).toMatch(/class="dot good"/);
+            expect(html).toContain('data-act="events"');
+            expect(page.run(`eventWhen(${at(2, 19, 15)})`)).toMatch(/^(So|Mo|Di|Mi|Do|Fr|Sa) \d\d\.\d\d\. 19:15$/);
+            page.run("actions.pick('g2:forever')");
+            expect(evTile(page)).toContain("1 kommende");
+            expect(evTile(page)).toContain("Nächster: Manaforge Omega");
+            expect(page.consoleErrors).toEqual([]);
+        });
+
+        it("zählt ein Event ohne Version überall und in der Ansicht ohne Version alles", async () => {
+            const list = [{ id: "x", title: "Gildentreffen", startTime: at(1, 18, 0), gameVersion: "", cancelled: false }];
+            const page = await servers({ events: EVENTS({ list }) });
+            expect(evTile(page)).toContain("1 kommende");
+            page.run("actions.pick('g2:forever')");
+            expect(evTile(page)).toContain("1 kommende");
+            const all = await servers({ me: null, events: EVENTS() });
+            expect(page.run("eventsFor(lastState.events, { id: '' }).upcoming.length")).toBe(1);
+            expect(all.run("eventsFor(lastState.events, { id: '' }).upcoming.length")).toBe(3);
+        });
+
+        it("zeigt keine kommenden, nicht geholt, Fehler, alten Server und fehlenden Addon-Ordner", async () => {
+            const none = evTile(await servers({ events: EVENTS({ list: [] }) }));
+            expect(none).toContain("Keine kommenden");
+            expect(none).toMatch(/class="dot "/);
+            expect(evTile(await servers({ events: null }))).toContain("Noch nicht geholt");
+            const failed = evTile(await servers({ events: EVENTS({ lastError: { at: NOW, message: "Server weg" } }) }));
+            expect(failed).toContain("Server weg");
+            expect(failed).toMatch(/class="dot high"/);
+            const neverOk = evTile(await servers({ events: EVENTS({ generatedAt: 0, list: [], lastError: { at: NOW, message: "Server weg" } }) }));
+            expect(neverOk).toContain("Nicht geholt");
+            const old = evTile(await servers({ events: EVENTS({ unsupported: true, list: [] }) }));
+            expect(old).toContain("Server kennt die Kalender-Events noch nicht");
+            expect(old).toMatch(/class="dot medium"/);
+            const noDir = evTile(await servers({ events: EVENTS({ files: [] }) }));
+            expect(noDir).toContain("kein Addon-Ordner gefunden");
+            expect(noDir).toMatch(/class="dot high"/);
+        });
+
+        it("meldet neue Events in der Leiste und zeigt Automatik und Knopf in den Einstellungen", async () => {
+            const page = await servers({ events: EVENTS({ changedAt: NOW }), handouts: { ...state().handouts, changedAt: NOW } });
+            expect(page.byId.strip.hidden).toBe(false);
+            expect(page.byId["strip-text"].textContent).toMatch(/^Council, Ausgabeliste und Events von /);
+            page.run("lastState = Object.assign({}, lastState, { intervals: { eventsMs: 600000 } }); view = 'settings'; render();");
+            expect(page.byId["auto-events"].textContent).toBe("Events: alle 10 Minuten");
+            expect(page.byId["act-events"].disabled).toBe(false);
+            expect(page.consoleErrors).toEqual([]);
+        });
+
+        it("holt per Knopf und meldet, wie viele Events geschrieben wurden", async () => {
+            const page = loadPage({
+                state: state({ me: ME, fileVersion: "tbc", council: COUNCIL, events: EVENTS() }), raids: SRAIDS,
+                routes: { "POST /api/events": () => ({ ok: true, events: EVENTS() }) },
+            });
+            await page.settle();
+            page.run("actions.events()");
+            await page.settle();
+            expect(page.requests).toContain("POST /api/events");
+            expect(page.consoleErrors).toEqual([]);
+        });
+    });
+
     it("fällt ohne Server-Liste (älterer Server) auf eine Version der Addon-Datei zurück", async () => {
         const page = await servers({ me: null });
         expect(page.byId.side.innerHTML).toContain("TBC Anniversary");

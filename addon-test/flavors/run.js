@@ -21,6 +21,7 @@ const { lua, lauxlib, lualib, to_luastring, to_jsstring } = require("fengari");
 const { checkLua, checkToc } = require("./latin1");
 const { buildCouncilFile, normalizeCouncil, toLua } = require("../../sync/lib/council");
 const { buildHandoutsFile } = require("../../sync/lib/guildbankHandouts");
+const { buildEventsFile, normalizeEvents } = require("../../sync/lib/events");
 
 const ADDON_NAME = "EventHelperSync";
 const SERVER_V3 = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "fixtures", "council-v3-server.json"), "utf8"));
@@ -236,6 +237,37 @@ function handoutsPayload() {
     };
 }
 
+/** Calendar events as the server sends them (GET /api/ingest/events), around
+ * the mock clock: a TBC and a Forever raid, one for Classic (never shown),
+ * one without a version (always shown), a cancelled one, a Raid-Helper event
+ * without leader, end or signups, and a title longer than the calendar takes.
+ * Deliberately out of order: the sync tool sorts. */
+function eventsPayload() {
+    const now = 1791240000;
+    const day = 86400;
+    const ev = (o) => ({
+        endTime: null, leader: "", signups: null, cancelled: false, category: "Raid",
+        server: "Thunderstrike", url: "", ...o,
+    });
+    return {
+        format: "eventhelper-events",
+        version: 1,
+        generatedAt: new Date((now - 3600) * 1000).toISOString(),
+        events: [
+            ev({ id: "eh-3", title: "Gruul's Lair", startTime: now + 3 * day, gameVersion: "forever", leader: "Arthas", signups: 18 }),
+            ev({
+                id: "eh-1", title: "Karazhan Mittwoch", startTime: now + 2 * day, endTime: now + 2 * day + 10800,
+                gameVersion: "tbc", leader: "Arthas", signups: 9, url: "https://example.invalid/e/1",
+            }),
+            ev({ id: "eh-2", title: "Molten Core", startTime: now + 2 * day + 3600, gameVersion: "classic", signups: 30 }),
+            ev({ id: "eh-4", title: "Gildentreffen", startTime: now + 4 * day, gameVersion: "", category: "Event", server: "" }),
+            ev({ id: "eh-5", title: "Magtheridon", startTime: now + 5 * day, gameVersion: "TBC", cancelled: true, leader: "Jaina" }),
+            ev({ id: "rh-77", title: "Raid-Helper Zul'Aman", startTime: now + 6 * day, gameVersion: "forever", server: "" }),
+            ev({ id: "eh-6", title: "Serpentshrine Cavern und Tempest Keep", startTime: now + 7 * day, gameVersion: "" }),
+        ],
+    };
+}
+
 function newState(flavor, fixtures) {
     const L = lauxlib.luaL_newstate();
     lualib.luaL_openlibs(L);
@@ -246,6 +278,7 @@ function newState(flavor, fixtures) {
     setGlobalString(L, "__COUNCIL_FIXTURE_V3", fixtures.councilV3);
     setGlobalString(L, "__COUNCIL_V3_CROSS", fixtures.councilV3Cross);
     setGlobalString(L, "__HANDOUTS_FIXTURE", fixtures.handouts);
+    setGlobalString(L, "__EVENTS_FIXTURE", fixtures.events);
     runChunk(L, fs.readFileSync(path.join(__dirname, "mock", "wow.lua"), "utf8"), "mock/wow.lua");
     lua.lua_newtable(L);
     lua.lua_setglobal(L, to_luastring("__EHS_NS"));
@@ -310,6 +343,10 @@ function main() {
         councilV3: buildCouncilFile(normalizeCouncil(SERVER_V3.payload), { syncVersion: "test", now: new Date(0) }),
         councilV3Cross: `return ${toLua({ award: SERVER_V3.award, now: SERVER_V3.now, expected: SERVER_V3.expected })}`,
         handouts: buildHandoutsFile(handoutsPayload(), { syncVersion: "test", now: new Date(0) }),
+        events: buildEventsFile(
+            normalizeEvents(eventsPayload(), { syncVersion: "test", now: new Date(0) }),
+            { syncVersion: "test", now: new Date(0) },
+        ),
     };
     const specDir = path.join(__dirname, "spec");
     const specs = fs.readdirSync(specDir).filter((f) => f.endsWith(".lua") && (!only || f.includes(only))).sort();

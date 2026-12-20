@@ -516,6 +516,19 @@ Was noch in der Gildenbank liegt, holt ein Klick auf die Zeile an der offenen Ba
 
 ---
 
+## Events im Spielkalender
+
+Der Bereich **„Events"** im Hauptfenster listet die kommenden Raids und Events aus dem EventHelper (Bot, Webseite, Raid-Helper) und trägt sie auf Klick als **Gilden-Event mit Anmeldung** in den Blizzard-Kalender ein. Das Sync-Tool holt die Liste alle 15 Minuten (`EventsData.lua`), im Spiel gilt der Stand nach dem letzten `/reload`.
+
+- **Nie automatisch:** Jede Änderung am Kalender ist ein Klick auf den Knopf der Zeile — „Im Kalender anlegen", „Aktualisieren" (Zeit oder Titel geändert) oder „Im Kalender löschen" (abgesagt oder im EventHelper gelöscht, Wort „entfällt"). Muss der Client einen Eintrag erst laden, heisst der Knopf danach „Jetzt aktualisieren" / „Jetzt löschen".
+- **Nur eigene Einträge:** Das Addon schreibt ans Ende der Beschreibung die Kennung `[EH <id>]` und ändert oder löscht nur Einträge, die sie tragen. Ein gleichnamiger Eintrag ohne Kennung steht als „fremder Eintrag" in der Liste und bleibt unangetastet. „entfällt" erkennt das Addon nur für Einträge, die es selbst angelegt oder zugeordnet hat (`EventHelperSyncDB.calendarEvents`).
+- **Je Client:** Ein Event mit `gameVersion` eines anderen Clients (`tbc`, `forever`) erscheint dort nicht, `classic` nie; Events ohne Angabe überall.
+- **Realm-Zeit:** Datum und Uhrzeit rechnet das Addon von Unix-Sekunden in die Uhr des Realms um (`C_DateAndTime.GetCurrentCalendarTime` gegen `GetServerTime`, auf die Viertelstunde gerundet).
+- **Rechte:** Ohne Gilde oder ohne Kalenderrechte (`CanEditGuildEvent`) bleiben die Knöpfe gesperrt; der Tooltip sagt warum.
+- Die Zahl an der Leiste zählt die Zeilen mit offenem Klick. Der Knopf „Kalender öffnen" öffnet den Blizzard-Kalender. Ist der Stand älter als drei Tage, wird die Stand-Zeile rot.
+
+---
+
 ## Fehlersuche
 
 | Symptom | Ursache / Abhilfe |
@@ -804,6 +817,32 @@ EventHelperSync_Council = {
 
 Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Realm", "at": <Unix-Sekunden> }] }` mit höchstens 200 Einträgen; die Antwort teilt jede id in `ok`, `duplicate`, `notConfirmed` oder `unknown` — jede davon gilt als erledigt. Die gemeldeten ids merkt sich das Tool in `~/.eventhelper-sync.json` (`guildBankDoneReported`).
 
+### Das Event-Format
+
+`eventhelper-events` Version 1, serverseitig `GET /api/ingest/events` (Token wie beim Upload). Die Antwort enthält die Events von jetzt − 6 Stunden bis + 28 Tage, aufsteigend nach Start, abgesagte mit `cancelled: true`; gelöschte fehlen. Das Sync-Tool lehnt eine höhere Version ab, sortiert noch einmal (Start, dann id) und schreibt `EventsData.lua` mit der globalen Variable `EventHelperSync_Events`:
+
+```jsonc
+{
+  "format": "eventhelper-events", "version": 1,
+  "generatedAt": 1791236400,           // Unix-Sekunden (der Server schickt ISO)
+  "syncVersion": "1.19.2",
+  "events": [{
+    "id": "eh-123",                    // "eh-<id>" oder "rh-<id>" (Raid-Helper), wird zur Kennung [EH eh-123]
+    "title": "Karazhan Mittwoch",
+    "startTime": 1791410400,           // Unix-Sekunden
+    "endTime": 1791421200,             // oder null (dann zählt Start + 3 Stunden)
+    "leader": "Arthas",                // "" = keine Leitung
+    "signups": 9,                      // oder null
+    "cancelled": false,
+    "category": "Raid", "server": "Thunderstrike",   // "" = nicht anzeigen
+    "gameVersion": "tbc",              // "tbc" | "forever" | "classic" | "" (kleingeschrieben)
+    "url": "https://..."
+  }]
+}
+```
+
+Der Kalender-Titel ist der Event-Titel, auf 31 Byte gekürzt (an einer Zeichengrenze). Die Beschreibung lautet „Angelegt von EventHelper. Anmeldung im Discord oder auf der Website[, Leitung: <Name>]. [EH <id>]".
+
 ### Aufbau des Addons
 
 | Datei | Aufgabe |
@@ -832,6 +871,9 @@ Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Real
 | `GuildBankMail.lua` | Ausgabe per Post: Briefkasten erkennen, Taschen zählen, Brief ausfüllen und Anhänge planen/anhängen, Fallback bei gesperrtem Anhängen, Senden sehen (Senden-Knopf, `SendMail`, `C_Mail.SendMail`), Abhaken bei `MAIL_SEND_SUCCESS` |
 | `GuildBankWithdraw.lua` | Aus der Gildenbank nehmen (Klick auf eine Zeile): Stapel live lesen, planen (Tageslimit), `AutoStoreGuildBankItem` / `SplitGuildBankItem`, Fallback bei Sperre |
 | `GuildBankUI.lua` | Bereich „Gildenbank-Ausgabe", `/ehs bank`, `/ehb`, öffnet sich mit der Gildenbank und am Briefkasten (Post-Modus) |
+| `EventsData.lua` | Platzhalter; das Sync-Tool überschreibt ihn mit den kommenden Events |
+| `Events.lua` | Kalender-Logik ohne Fenster: Daten prüfen, Versionsfilter, Realm-Zeit, Kalender lesen und zuordnen (`calendarEvents`), Zustände, Rechte, Anlegen/Aktualisieren/Löschen per Klick |
+| `EventsUI.lua` | Bereich „Events": Liste, Tooltips, Stand-Zeile, Leerzustände, Zahl an der Leiste |
 
 Und im Sync-Tool:
 
@@ -842,7 +884,8 @@ Und im Sync-Tool:
 | `lib/uploader.js` | eine Session pro Anfrage hochladen; Gildenbank-Scan lesen und hochladen |
 | `lib/council.js` | Council-Daten holen, prüfen, als `CouncilData.lua` in jeden Addon-Ordner schreiben |
 | `lib/guildbankHandouts.js` | Ausgabeliste holen, prüfen, als `GuildBankData.lua` schreiben; abgehakte Posten lesen und melden |
-| `lib/runner.js` | der laufende Betrieb samt Zustand (letzter Upload, Fehler, Verlauf, Gildenbank, Council, Ausgabeliste) |
+| `lib/events.js` | kommende Events holen, prüfen, als `EventsData.lua` in jeden Addon-Ordner schreiben |
+| `lib/runner.js` | der laufende Betrieb samt Zustand (letzter Upload, Fehler, Verlauf, Gildenbank, Council, Ausgabeliste, Events) |
 | `lib/appWindow.js` | das chromelose Edge/Chrome-Fenster, Hinweisdialoge der `.exe` |
 | `lib/instance.js` | höchstens eine laufende Instanz; ein zweiter Start öffnet deren Fenster |
 | `lib/webui.js` | der lokale HTTP-Server hinter der Oberfläche |

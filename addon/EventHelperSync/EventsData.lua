@@ -1,0 +1,5 @@
+-- Placeholder for the upcoming raid events (format "eventhelper-events", see
+-- README). EventHelper Sync (the PC tool) overwrites this file with the events
+-- from the EventHelper server; they show up in game after the next /reload
+-- (/ehs, page "Events"). Until then EventHelperSync_Events stays nil and the
+-- page says so.

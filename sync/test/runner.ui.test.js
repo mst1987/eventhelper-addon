@@ -22,7 +22,7 @@ const wowPaths = require("../lib/wowPaths");
 const uploader = require("../lib/uploader");
 const council = require("../lib/council");
 const handouts = require("../lib/guildbankHandouts");
-const { createRunner, LOG_LIMIT, COUNCIL_INTERVAL_MS, HANDOUTS_INTERVAL_MS } = require("../lib/runner");
+const { createRunner, LOG_LIMIT, COUNCIL_INTERVAL_MS, HANDOUTS_INTERVAL_MS, EVENTS_INTERVAL_MS } = require("../lib/runner");
 
 const { UploadError } = uploader;
 
@@ -70,7 +70,7 @@ it("hands the UI the log limit and the automatic intervals", () => {
     const runner = createRunner();
     expect(runner.state.logLimit).toBe(LOG_LIMIT);
     expect(LOG_LIMIT).toBeGreaterThanOrEqual(200);
-    expect(runner.state.intervals).toEqual({ councilMs: COUNCIL_INTERVAL_MS, handoutsMs: HANDOUTS_INTERVAL_MS });
+    expect(runner.state.intervals).toEqual({ councilMs: COUNCIL_INTERVAL_MS, handoutsMs: HANDOUTS_INTERVAL_MS, eventsMs: EVENTS_INTERVAL_MS });
 });
 
 describe("connection", () => {

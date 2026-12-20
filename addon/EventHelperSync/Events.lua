@@ -3,8 +3,10 @@ EventHelper events in the guild calendar - the logic (page "Events",
 EventsUI.lua).
 
 EventHelper Sync writes EventsData.lua (EventHelperSync_Events, format
-"eventhelper-events" version 1, see README): the raids from now -6 h to +28
-days, cancelled ones included. This file compares them with the in-game
+"eventhelper-events" version 1 or 2, see README): the raids from now -6 h to
++28 days, cancelled ones included. Version 2 adds, only to the raids the key's
+owner leads, ev.invites = { group, chars = { { name, class } } }: the setup
+chars in setup order. This file compares them with the in-game
 calendar and, one click per event, creates, updates or deletes a guild sign-up
 event. Nothing happens by itself: the list may hold raids of categories only
 some ranks see, the guild calendar is open to everyone.
@@ -34,6 +36,15 @@ some ranks see, the guild calendar is open to everyone.
 - A mapped calendar event whose id left the data while its date is inside the
   data window (generatedAt -6 h to +28 days) is "entfaellt": the raid was
   deleted on the server, the button removes it from the calendar.
+- Setup invites (C_Calendar.EventInvite, calendar invites - no group
+  invites): creating an event with ev.invites invites the setup chars before
+  AddEvent; on an event already in the calendar the button "Setup einladen"
+  opens it (marker check as above) and invites only the chars not yet on its
+  invite list, one after another (INVITE_STEP apart, waiting while
+  C_Calendar.IsActionPending()), at most INVITE_MAX invites per event. The
+  result goes to the chat: "N eingeladen, M schon eingeladen, K
+  fehlgeschlagen". Refused in combat and in the chat lockdown (the invite
+  names are secret there on Forever).
 
 Every client call runs under pcall; a client without the calendar API shows
 the list without buttons.
@@ -59,10 +70,21 @@ local TITLE_MAX = 31
 local STALE_SECONDS = 3 * 86400
 -- Calendar entries that are not events of players.
 local SKIP_TYPES = { HOLIDAY = true, SYSTEM = true, RAID_LOCKOUT = true, RAID_RESET = true }
+-- Invites per calendar event (the creator included; the client limit is
+-- unverified, 100 is the known one of guild events).
+local INVITE_MAX = 100
+-- Seconds between two invites into an existing event (the calendar throttles).
+local INVITE_STEP = 0.5
+-- How often a step waits for IsActionPending before it sends anyway.
+local INVITE_WAITS = 20
+-- How long the job waits for the invite list names (AreNamesReady).
+local INVITE_NAMES_SECONDS = 3
 
 Events.TITLE_MAX = TITLE_MAX
 Events.STALE_SECONDS = STALE_SECONDS
 Events.OPEN_SECONDS = OPEN_SECONDS
+Events.INVITE_MAX = INVITE_MAX
+Events.INVITE_STEP = INVITE_STEP
 
 -- Session state (not saved).
 local state = {
@@ -77,6 +99,9 @@ local state = {
     -- again this session, so their rows fall back to "fehlt".
     rejected = {},
     monthAsked = false,
+    -- the running "Setup einladen": { id, row, queue, index, sent, already,
+    -- failed, waits, names } (one at a time)
+    invite = nil,
 }
 Events.state = state
 
@@ -107,7 +132,8 @@ end
 function Events.Data()
     local data = _G.EventHelperSync_Events
     if type(data) ~= "table" or data.format ~= "eventhelper-events" or type(data.events) ~= "table" then return nil end
-    if tonumber(data.version) ~= 1 then return nil end
+    local version = tonumber(data.version)
+    if version ~= 1 and version ~= 2 then return nil end
     return data
 end
 
@@ -342,7 +368,7 @@ end
      orphan, oldClock, oldTitle }. state:
   reading   calendar not loaded yet           (no button)
   unknown   month not readable                (no button)
-  ok        in the calendar                   (no button)
+  ok        in the calendar                   (Setup einladen with ev.invites)
   changed   time or title differ              Aktualisieren
   missing   not in the calendar               Im Kalender anlegen
   creating  created, waiting for the list     (no button)
@@ -352,6 +378,7 @@ end
   dropped   left the data, still in calendar  Im Kalender loeschen
   opening   OpenEvent sent, waiting           (no button)
   foreign   the calendar event lacks the marker (no button)
+  inviting  "Setup einladen" running          (no button)
 ]]
 
 local ACTIONS = { changed = "update", missing = "create", cancelled = "delete", dropped = "delete" }
@@ -520,7 +547,10 @@ function Events.Rows()
     -- the open/verify steps override the read state
     expire(t)
     for _, row in ipairs(rows) do
-        if state.foreign[row.id] and (row.state == "changed" or row.state == "cancelled" or row.state == "dropped") then
+        if state.invite and state.invite.id == row.id then
+            row.state = "inviting"
+        elseif state.foreign[row.id] and (row.state == "changed" or row.state == "cancelled"
+            or row.state == "dropped" or row.state == "ok") then
             row.state = "foreign"
         elseif state.open and state.open.id == row.id and row.found then
             row.state = "opening"
@@ -606,6 +636,122 @@ local function remember(row)
     }
 end
 
+-- ---------------------------------------------------------------------------
+-- Setup invites: names
+-- ---------------------------------------------------------------------------
+
+local function trim(s)
+    return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+--- The compare key of a character name: trimmed, without "-Realm", lower
+-- case (ASCII; the bytes above stay as they are on both sides). nil for no
+-- name.
+function Events.NameKey(name)
+    if type(name) ~= "string" then return nil end
+    local s = trim((name:gsub("%-.*$", ""))):gsub("%s+", " "):lower()
+    if s == "" then return nil end
+    return s
+end
+
+local function firstWord(key)
+    return key:match("^(%S+)")
+end
+
+--- Whether two names are the same character. On Forever a full name is
+-- "Vorname Nachname" while some client calls give only the first name: a
+-- name of one word matches the first word of the other.
+function Events.SameName(a, b)
+    local ka, kb = Events.NameKey(a), Events.NameKey(b)
+    if not ka or not kb then return false end
+    if ka == kb then return true end
+    local oneA, oneB = not ka:find(" ", 1, true), not kb:find(" ", 1, true)
+    if oneA ~= oneB then return firstWord(ka) == firstWord(kb) end
+    return false
+end
+
+--- The setup chars of an event to invite ({ name, class }, setup order,
+-- without doubles), an empty list without ev.invites.
+function Events.InviteList(ev)
+    local list, seen = {}, {}
+    local invites = type(ev) == "table" and ev.invites or nil
+    local chars = type(invites) == "table" and invites.chars or nil
+    if type(chars) ~= "table" then return list end
+    for _, char in ipairs(chars) do
+        local name = type(char) == "table" and char.name or nil
+        local key = Events.NameKey(name)
+        if key and not seen[key] then
+            seen[key] = true
+            list[#list + 1] = { name = trim(name), class = type(char.class) == "string" and char.class or "" }
+        end
+    end
+    return list
+end
+
+--- Whether the row offers "Setup einladen".
+function Events.CanInvite(row)
+    return row ~= nil and row.state == "ok" and row.found ~= nil and #Events.InviteList(row.ev) > 0
+end
+
+local function playerName()
+    local ok, name = pcall(UnitName, "player")
+    return ok and name or nil
+end
+
+local function isPlayer(name)
+    local me = playerName()
+    return me ~= nil and Events.SameName(name, me)
+end
+
+local function colored(code, fallback, text)
+    return (type(code) == "string" and code or fallback) .. text .. "|r"
+end
+
+--- The chat line of an invite run.
+function Events.InviteSummary(sent, already, failed)
+    local failedText = failed .. " fehlgeschlagen"
+    if failed > 0 then
+        failedText = colored(RED_FONT_COLOR_CODE, "|cffff2020", failedText)
+    else
+        failedText = colored(GRAY_FONT_COLOR_CODE, "|cff808080", failedText)
+    end
+    local parts = {
+        colored(GREEN_FONT_COLOR_CODE, "|cff20ff20", sent .. " eingeladen"),
+        colored(GRAY_FONT_COLOR_CODE, "|cff808080", already .. " schon eingeladen"),
+        failedText,
+    }
+    return table.concat(parts, ", ")
+end
+
+local function lockdown()
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then return "combat" end
+    local chat = type(C_ChatInfo) == "table" and C_ChatInfo.InChatMessagingLockdown or nil
+    if type(chat) == "function" then
+        local ok, locked = pcall(chat)
+        if ok and locked then return "lockdown" end
+    end
+    return nil
+end
+
+--- Invites the setup chars into the event being created (before AddEvent:
+-- the invites go with it). Returns how many were sent and failed.
+local function inviteOnCreate(C, row)
+    local sent, failed = 0, 0
+    if type(C.EventInvite) ~= "function" then return sent, failed end
+    for _, char in ipairs(Events.InviteList(row.ev)) do
+        if not isPlayer(char.name) then
+            -- the creator holds one place
+            if sent + 1 >= INVITE_MAX then
+                failed = failed + 1
+            else
+                local ok = call(C.EventInvite, char.name)
+                if ok then sent = sent + 1 else failed = failed + 1 end
+            end
+        end
+    end
+    return sent, failed
+end
+
 --- Creates the guild sign-up event of a row (synchronous, in the click).
 function Events.Create(row)
     local C = api()
@@ -613,14 +759,18 @@ function Events.Create(row)
     if not okRights then return false, reason end
     if not state.loaded then return false, "reading" end
     if row.state ~= "missing" then return false, "state" end
+    -- a new event would take the place of the one being invited into
+    if state.invite then return false, "inviting" end
     local ok, err = call(C.CreateGuildSignUpEvent)
     if not ok then return false, err end
     local fine, why = setFields(C, row)
+    local sent, failed = 0, 0
     if fine then
         local raid = Enum and Enum.CalendarEventType and Enum.CalendarEventType.Raid or 0
         call(C.EventSetType, raid)
         local index = textureIndex(C, raid, row.ev.title)
         if index then call(C.EventSetTextureID, index) end
+        sent, failed = inviteOnCreate(C, row)
         fine, why = call(C.AddEvent)
     end
     if not fine then
@@ -630,6 +780,9 @@ function Events.Create(row)
     end
     remember(row)
     state.pending[row.id] = now()
+    if sent + failed > 0 then
+        EHS:Print("Setup eingeladen (" .. row.title .. "): " .. Events.InviteSummary(sent, 0, failed))
+    end
     refresh()
     return true
 end
@@ -703,6 +856,7 @@ function Events.Change(row)
     local C = api()
     local okRights, reason = Events.Rights()
     if not okRights then return false, reason end
+    if state.invite then return false, "inviting" end
     local ready = readyFor(row.id)
     local action = ready or ACTIONS[row.state]
     if action ~= "update" and action ~= "delete" then return false, "state" end
@@ -732,9 +886,176 @@ function Events.Change(row)
     return false, "opening"
 end
 
+-- ---------------------------------------------------------------------------
+-- Setup invites into an existing event (one after another)
+-- ---------------------------------------------------------------------------
+
+local function after(seconds, fn)
+    if C_Timer and C_Timer.After then
+        local ok = pcall(C_Timer.After, seconds, fn)
+        if ok then return end
+    end
+    fn()
+end
+
+local function finishInvites(note)
+    local job = state.invite
+    if not job then return end
+    state.invite = nil
+    local C = api()
+    if C then call(C.CloseEvent) end
+    local text = "Setup eingeladen (" .. tostring(job.row.title) .. "): "
+        .. Events.InviteSummary(job.sent, job.already, job.failed)
+    if note then text = text .. ". " .. note end
+    EHS:Print(text)
+    refresh()
+end
+
+--- The names on the open event's invite list (keys), or nil and why.
+local function invitedKeys(C)
+    local keys = {}
+    local okCount, count = call(C.GetNumInvites)
+    if not okCount then return nil, "api" end
+    count = tonumber(count) or 0
+    for i = 1, count do
+        local ok, info = call(C.EventGetInvite, i)
+        local name = ok and type(info) == "table" and info.name or nil
+        if name ~= nil and type(issecretvalue) == "function" and issecretvalue(name) then return nil, "secret" end
+        local key = Events.NameKey(name)
+        if key then keys[#keys + 1] = key end
+    end
+    return keys, count
+end
+
+local function onList(keys, name)
+    for _, key in ipairs(keys) do
+        if Events.SameName(key, name) then return true end
+    end
+    return false
+end
+
+local inviteStep
+
+--- Reads the invite list of the open event and fills the queue.
+local function buildQueue()
+    local job = state.invite
+    local C = api()
+    if not job or job.queue or not C then return end
+    local keys, count = invitedKeys(C)
+    if not keys then
+        job.failed = job.failed + #job.list
+        return finishInvites(count == "secret" and "Einladungsliste im Kampf nicht lesbar" or nil)
+    end
+    local room = INVITE_MAX - count
+    job.queue = {}
+    for _, char in ipairs(job.list) do
+        if isPlayer(char.name) or onList(keys, char.name) then
+            job.already = job.already + 1
+        elseif #job.queue >= room then
+            job.failed = job.failed + 1
+            job.full = true
+        else
+            job.queue[#job.queue + 1] = char.name
+        end
+    end
+    job.index = 1
+    inviteStep()
+end
+
+--- One invite, then the next after INVITE_STEP.
+inviteStep = function()
+    local job = state.invite
+    local C = api()
+    if not job or not job.queue then return end
+    if not C then return finishInvites() end
+    if job.index > #job.queue then
+        return finishInvites(job.full and ("Das Event hat " .. INVITE_MAX .. " Einladungen erreicht") or nil)
+    end
+    -- the event must still be the one opened (the player may open another
+    -- one in the calendar meanwhile)
+    if not openMatches(C, job.row) then
+        job.failed = job.failed + (#job.queue - job.index + 1)
+        return finishInvites("Abgebrochen: das Event ist nicht mehr geöffnet")
+    end
+    local okPending, pending = call(C.IsActionPending)
+    if okPending and pending and job.waits < INVITE_WAITS then
+        job.waits = job.waits + 1
+        return after(INVITE_STEP, inviteStep)
+    end
+    job.waits = 0
+    local name = job.queue[job.index]
+    job.index = job.index + 1
+    -- counted before the call: an error event (inviteError) may come within it
+    job.sent = job.sent + 1
+    local ok = call(C.EventInvite, name)
+    if not ok then
+        job.sent = job.sent - 1
+        job.failed = job.failed + 1
+    end
+    after(INVITE_STEP, inviteStep)
+end
+
+--- Starts the job on the opened and verified event.
+local function startInvites(C, row)
+    state.open, state.ready = nil, nil
+    state.invite = {
+        id = row.id, row = row, list = Events.InviteList(row.ev),
+        sent = 0, already = 0, failed = 0, waits = 0,
+    }
+    local okReady, namesReady = call(C.AreNamesReady)
+    if okReady and namesReady == false then
+        -- CALENDAR_UPDATE_INVITE_LIST brings the names; read anyway after a while
+        after(INVITE_NAMES_SECONDS, buildQueue)
+    else
+        buildQueue()
+    end
+    refresh()
+end
+
+--- An error of the calendar while the job runs: the last invite failed.
+local function inviteError(message)
+    local job = state.invite
+    if not job then return false end
+    if job.sent > 0 then job.sent = job.sent - 1 end
+    job.failed = job.failed + 1
+    if message then EHS:Print("Kalender: " .. message) end
+    return true
+end
+
+--- "Setup einladen": opens the row's calendar event, checks the marker and
+-- invites the setup chars not on its invite list yet.
+function Events.Invite(row)
+    local C = api()
+    local okRights, reason = Events.Rights()
+    if not okRights then return false, reason end
+    if state.invite then return false, "inviting" end
+    if not Events.CanInvite(row) then return false, "state" end
+    local locked = lockdown()
+    if locked then
+        EHS:Print("Setup einladen geht nicht im Kampf.")
+        return false, locked
+    end
+    state.foreign[row.id] = nil
+    state.ready = nil
+    state.open = { id = row.id, action = "invite", at = now(), row = row }
+    local ok, err = call(C.OpenEvent, row.found.offset, row.found.day, row.found.index)
+    if not ok then
+        state.open = nil
+        refresh()
+        return false, err
+    end
+    if state.foreign[row.id] then return false, "foreign" end
+    -- the answer came within the call: the job runs (or is done already)
+    if not (state.open and state.open.id == row.id) then return true end
+    if C_Timer and C_Timer.After then pcall(C_Timer.After, OPEN_SECONDS + 1, refresh) end
+    refresh()
+    return false, "opening"
+end
+
 --- One click on the row button.
 function Events.Click(row)
     if row.state == "missing" then return Events.Create(row) end
+    if Events.CanInvite(row) then return Events.Invite(row) end
     return Events.Change(row)
 end
 
@@ -752,7 +1073,9 @@ local function onOpenEvent()
         return refresh()
     end
     local match, info = openMatches(C, open.row)
-    if match then
+    if match and open.action == "invite" then
+        return startInvites(C, open.row)
+    elseif match then
         state.ready = { id = open.id, action = open.action }
         state.open = nil
     elseif match == false then
@@ -782,7 +1105,21 @@ end
 
 local frame = CreateFrame("Frame")
 EHS:RegisterEvents(frame, "PLAYER_LOGIN", "CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_OPEN_EVENT",
-    "CALENDAR_UPDATE_ERROR", "CALENDAR_ACTION_PENDING")
+    "CALENDAR_UPDATE_ERROR", "CALENDAR_ACTION_PENDING", "CALENDAR_UPDATE_INVITE_LIST",
+    "CALENDAR_UPDATE_ERROR_WITH_PLAYER_NAME", "CALENDAR_UPDATE_ERROR_WITH_COUNT")
+
+--- The text of a calendar error: the payload is the name of a global string
+-- (Blizzard_Calendar shows _G[message], formatted with the player or count).
+local function errorText(message, arg)
+    local text = type(message) == "string" and _G[message] or nil
+    if type(text) ~= "string" then return tostring(message or "Fehler") end
+    if arg ~= nil then
+        local ok, formatted = pcall(string.format, text, arg)
+        if ok then return formatted end
+    end
+    return text
+end
+Events.ErrorText = errorText
 frame:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_LOGIN" then
         db()
@@ -797,9 +1134,22 @@ frame:SetScript("OnEvent", function(_, event, ...)
         state.loaded = true
     elseif event == "CALENDAR_OPEN_EVENT" then
         return onOpenEvent()
+    elseif event == "CALENDAR_UPDATE_INVITE_LIST" then
+        local job = state.invite
+        if job and not job.queue then
+            local C = api()
+            local okReady, namesReady = call(C and C.AreNamesReady)
+            if not okReady or namesReady ~= false then buildQueue() end
+        end
+    elseif event == "CALENDAR_UPDATE_ERROR_WITH_PLAYER_NAME" or event == "CALENDAR_UPDATE_ERROR_WITH_COUNT" then
+        local message, arg = ...
+        local text = errorText(message, arg)
+        -- tied to one invite (a name) or a count: never resets the other steps
+        if not inviteError(text) then EHS:Print("Kalender: " .. text) end
     elseif event == "CALENDAR_UPDATE_ERROR" then
         local message = ...
-        EHS:Print("Kalender: " .. tostring(message or "Fehler"))
+        if inviteError(errorText(message)) then return refresh() end
+        EHS:Print("Kalender: " .. errorText(message))
         -- the message names no event (a plain text), so it cannot be tied to
         -- one row: every waiting step starts over
         state.open, state.ready, state.pending, state.foreign = nil, nil, {}, {}

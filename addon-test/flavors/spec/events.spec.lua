@@ -431,7 +431,7 @@ expectEqual(win.emptyHint:GetText(), "Sync-Tool starten, danach /reload.", "no d
 expectEqual(#shown(), 0, "no rows without data")
 expectEqual(main.navs.events.sub:GetText(), "0 kommende", "rail without data")
 
-EventHelperSync_Events = { format = "eventhelper-events", version = 2, events = {} }
+EventHelperSync_Events = { format = "eventhelper-events", version = 3, events = {} }
 refresh()
 expectEqual(win.empty:GetText(), "Noch keine Event-Daten.", "newer version not read")
 

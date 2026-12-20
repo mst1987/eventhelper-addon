@@ -25,22 +25,24 @@ local list = {}
 local PAD = 16
 local WIDTH = EHS.MainLayout.pageWidth
 local LIST_WIDTH = WIDTH - 2 * PAD
-local ROW_HEIGHT = 30
-local VISIBLE_ROWS = 14
+local ROW_HEIGHT = 32
+local VISIBLE_ROWS = 13
 local ICON_SIZE = 22
 local LIST_TOP = -104
 local ROW_WIDTH = LIST_WIDTH - 6
 local ROW_FONT = "GameFontHighlight"
 local DEFAULT_ICON = "Interface\\Icons\\INV_Misc_Note_01"
 
+-- Name and state wrap onto a second line instead of being cut off (texts are
+-- never shortened); date, time and sign-ups are short and fit their width.
 local COL = {
-    date = { 10, 84 },
-    time = { 98, 84 },
-    icon = { 188, ICON_SIZE },
-    name = { 214, 130 },
-    signups = { 350, 38 },
-    state = { 394, 100 },
-    button = { 500, 146 },
+    date = { 8, 70 },
+    time = { 80, 40 },
+    icon = { 124, ICON_SIZE },
+    name = { 150, 170 },
+    signups = { 324, 32 },
+    state = { 362, 116 },
+    button = { 484, 146 },
 }
 local HEADER = {
     { "Datum", COL.date[1], COL.date[2] },
@@ -192,11 +194,11 @@ local function buildRow(parent, index)
     row:SetPoint("TOPLEFT", 0, -(index - 1) * ROW_HEIGHT)
     EHS.Kit.RowBackground(row, index)
 
-    local function cell(col, justify)
+    local function cell(col, justify, wrap)
         local text = W.text(row, ROW_FONT, justify)
         text:SetPoint("LEFT", col[1], 0)
         text:SetWidth(col[2])
-        if text.SetWordWrap then text:SetWordWrap(false) end
+        if text.SetWordWrap then text:SetWordWrap(wrap and true or false) end
         return text
     end
     row.date = cell(COL.date)
@@ -205,9 +207,9 @@ local function buildRow(parent, index)
     row.icon:SetSize(ICON_SIZE, ICON_SIZE)
     row.icon:SetPoint("LEFT", COL.icon[1], 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    row.name = cell(COL.name)
+    row.name = cell(COL.name, nil, true)
     row.signups = cell(COL.signups, "RIGHT")
-    row.state = cell(COL.state)
+    row.state = cell(COL.state, nil, true)
 
     row.button = EHS.Kit.Button(row, "", "secondary", COL.button[2], function(self)
         local data = self:GetParent().data

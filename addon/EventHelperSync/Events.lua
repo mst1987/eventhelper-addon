@@ -18,13 +18,19 @@ some ranks see, the guild calendar is open to everyone.
 - Reading: C_Calendar.GetNumDayEvents / GetDayEvent of the months around the
   current one (offsets -1..1), only after CALENDAR_UPDATE_EVENT_LIST came in
   this session (before that nothing may be created - a duplicate would be the
-  result). An event is found by its date and calendar title; the local
-  mapping EventHelperSyncDB.calendarEvents[id] remembers where it went, so a
-  moved raid is found on its old day.
+  result). The local mapping EventHelperSyncDB.calendarEvents[id] remembers
+  where an event went. Matching runs in rounds, each calendar entry goes to
+  one raid only: (A) mapped raids at their mapped day, title and time; (B) the
+  rest at their own day, title and time - such an exact hit is saved in the
+  mapping; (C) mapped raids still without a hit by title on their mapped day;
+  (D) the rest by title on their own day. Hits of C and D are never saved:
+  they only offer the button, the marker check decides.
 - Each calendar event this addon writes ends its description with the marker
   "[EH <id>]". Updating and deleting only touch an event whose marker matches,
-  read after C_Calendar.OpenEvent (the data comes with CALENDAR_OPEN_EVENT; if
-  it is not there at once, the button asks for a second click).
+  read after C_Calendar.OpenEvent. The data comes with CALENDAR_OPEN_EVENT,
+  then the button asks for a second click. Only one event is opened at a
+  time; an answer is taken only if title and time are those of the row asked
+  for, and a request without an answer for OPEN_SECONDS is given up.
 - A mapped calendar event whose id left the data while its date is inside the
   data window (generatedAt -6 h to +28 days) is "entfaellt": the raid was
   deleted on the server, the button removes it from the calendar.
@@ -43,6 +49,9 @@ local WINDOW_BEFORE = 6 * 3600
 local WINDOW_AFTER = 28 * 86400
 -- How long "wird angelegt" waits for the calendar to list the new event.
 local PENDING_SECONDS = 120
+-- How long an OpenEvent waits for CALENDAR_OPEN_EVENT, and how long "fremder
+-- Eintrag" stays.
+local OPEN_SECONDS = 10
 -- The calendar title field: max length unverified on Forever, 31 bytes is
 -- what fits for sure (cut at a character boundary, never with "...").
 local TITLE_MAX = 31
@@ -53,14 +62,15 @@ local SKIP_TYPES = { HOLIDAY = true, SYSTEM = true, RAID_LOCKOUT = true, RAID_RE
 
 Events.TITLE_MAX = TITLE_MAX
 Events.STALE_SECONDS = STALE_SECONDS
+Events.OPEN_SECONDS = OPEN_SECONDS
 
 -- Session state (not saved).
 local state = {
     loaded = false,   -- CALENDAR_UPDATE_EVENT_LIST seen this session
     pending = {},     -- [id] = time() of AddEvent, until the calendar lists it
-    opening = {},     -- [id] = { action = "update"|"delete", at = time() }
-    ready = {},       -- [id] = "update"|"delete": open and verified, second click acts
-    foreign = {},     -- [id] = true: the calendar event has no matching marker
+    open = nil,       -- { id, action = "update"|"delete", at = time(), row }: the one OpenEvent waiting
+    ready = nil,      -- { id, action }: open and verified, the second click acts
+    foreign = {},     -- [id] = time(): the calendar event has no matching marker
     monthAsked = false,
 }
 Events.state = state
@@ -245,23 +255,28 @@ local function dayEvents(cache, year, month, day)
     return list
 end
 
---- The calendar event of `title` on the day of `clock`, preferring the one at
--- the same time; `used` keeps one calendar event from matching two raids.
-local function findOn(cache, used, clock, title, hour, minute)
+local function entryKey(entry)
+    return ("%d-%d-%d#%d"):format(entry.year, entry.month, entry.day, entry.index)
+end
+
+--- The calendar event of `title` on the day of `clock` at hour:minute; with
+-- `loose` the first one of that title at any time. `used` keeps one calendar
+-- event from matching two raids. Returns the entry (or nil) and whether the
+-- day was unreadable.
+local function findOn(cache, used, clock, title, hour, minute, loose)
     local list = dayEvents(cache, clock.year, clock.month, clock.day)
     if not list then return nil, true end
     local best
     for _, entry in ipairs(list) do
-        local key = ("%d-%d-%d#%d"):format(entry.year, entry.month, entry.day, entry.index)
-        if entry.title == title and not used[key] then
+        if entry.title == title and not used[entryKey(entry)] then
             if entry.hour == hour and entry.minute == minute then
                 best = entry
                 break
             end
-            best = best or entry
+            if loose and not best then best = entry end
         end
     end
-    if best then used[("%d-%d-%d#%d"):format(best.year, best.month, best.day, best.index)] = true end
+    if best then used[entryKey(best)] = true end
     return best, false
 end
 
@@ -329,6 +344,15 @@ local function sameTime(found, clock)
         and found.hour == clock.hour and found.minute == clock.minute
 end
 
+--- Gives up an OpenEvent without answer and lets "fremder Eintrag" end, both
+-- after OPEN_SECONDS.
+local function expire(t)
+    if state.open and t - (state.open.at or 0) >= OPEN_SECONDS then state.open = nil end
+    for id, at in pairs(state.foreign) do
+        if type(at) ~= "number" or t - at >= OPEN_SECONDS then state.foreign[id] = nil end
+    end
+end
+
 --- The rows of the page: the listed events of this client plus mapped
 -- calendar events that left the data. Also returns the data and whether the
 -- calendar is loaded.
@@ -349,6 +373,8 @@ function Events.Rows()
         alignMonth()
     end
 
+    -- the raids of this client, and those still to look up in the calendar
+    local lookup = {}
     for _, ev in ipairs(data.events) do
         if type(ev) == "table" and ev.id ~= nil and tonumber(ev.startTime) then
             ids[tostring(ev.id)] = true
@@ -361,54 +387,17 @@ function Events.Rows()
                 if not loaded then
                     row.state = "reading"
                 else
-                    local found, unreadable
                     local m = map[id]
-                    if type(m) == "table" and m.year then
-                        found, unreadable = findOn(cache, used, m, m.title or row.title, m.hour or -1, m.minute or -1)
-                    end
-                    if not found then
-                        local miss
-                        found, miss = findOn(cache, used, row.clock, row.title, row.clock.hour, row.clock.minute)
-                        if miss then unreadable = true end
-                    end
-                    row.found = found
-                    if found and not (type(m) == "table" and m.year == found.year and m.month == found.month
-                        and m.day == found.day and m.title == found.title) then
-                        -- adopt (same date and title) or follow the calendar
-                        map[id] = {
-                            title = found.title, start = ev.startTime, year = found.year, month = found.month,
-                            day = found.day, hour = found.hour, minute = found.minute,
-                        }
-                    end
-                    if found then state.pending[id] = nil end
-                    if ev.cancelled then
-                        row.state = found and "cancelled" or "gone"
-                    elseif found then
-                        if found.title == row.title and sameTime(found, row.clock) then
-                            row.state = "ok"
-                        else
-                            row.state = "changed"
-                            row.oldClock = { year = found.year, month = found.month, day = found.day,
-                                hour = found.hour, minute = found.minute }
-                            row.oldTitle = found.title
-                            row.timeChanged = not sameTime(found, row.clock)
-                        end
-                    elseif unreadable then
-                        row.state = "unknown"
-                    elseif state.pending[id] and t - state.pending[id] < PENDING_SECONDS then
-                        row.state = "creating"
-                    elseif ev.startTime <= t then
-                        row.state = "started"
-                    else
-                        row.state = "missing"
-                    end
+                    row.mapped = type(m) == "table" and m.year and m or nil
+                    lookup[#lookup + 1] = row
                 end
                 rows[#rows + 1] = row
             end
         end
     end
 
-    -- Calendar events of raids that left the data.
+    -- mapped calendar events of raids that left the data
+    local orphans = {}
     local generated = tonumber(data.generatedAt) or t
     for id, m in pairs(map) do
         if not ids[id] and type(m) == "table" and m.year then
@@ -416,29 +405,103 @@ function Events.Rows()
             if start < t - 2 * 86400 then
                 map[id] = nil
             elseif loaded and start >= generated - WINDOW_BEFORE and start <= generated + WINDOW_AFTER then
-                local found, unreadable = findOn(cache, used, m, m.title or "", m.hour or -1, m.minute or -1)
-                if found then
-                    rows[#rows + 1] = {
-                        ev = { id = id, title = m.title or "", startTime = start, cancelled = true, leader = "" },
-                        id = id, title = m.title or "", orphan = true, found = found, state = "dropped",
-                        clock = { year = found.year, month = found.month, day = found.day, hour = found.hour,
-                            minute = found.minute, wday = date("*t", math.floor(start + offset)).wday },
-                    }
-                elseif not unreadable then
-                    map[id] = nil
-                end
+                orphans[#orphans + 1] = { id = id, mapped = m, start = start, title = m.title or "" }
             end
+        end
+    end
+    -- a stable order, so the same raid wins on every refresh
+    table.sort(orphans, function(a, b) return a.id < b.id end)
+
+    local function look(item, clock, title, hour, minute, loose)
+        local found, miss = findOn(cache, used, clock, title, hour, minute, loose)
+        if miss then item.unreadable = true end
+        if found then item.found = found end
+        return found
+    end
+    -- A: mapped raids (and orphans) exactly where the mapping says
+    for _, item in ipairs(lookup) do
+        local m = item.mapped
+        if m then look(item, m, m.title or item.title, m.hour or -1, m.minute or -1) end
+    end
+    for _, item in ipairs(orphans) do
+        local m = item.mapped
+        look(item, m, item.title, m.hour or -1, m.minute or -1)
+    end
+    -- B: the rest exactly at their own day, title and time; saved
+    for _, row in ipairs(lookup) do
+        if not row.found then
+            local found = look(row, row.clock, row.title, row.clock.hour, row.clock.minute)
+            if found then
+                map[row.id] = {
+                    title = found.title, start = row.ev.startTime, year = found.year, month = found.month,
+                    day = found.day, hour = found.hour, minute = found.minute,
+                }
+            end
+        end
+    end
+    -- C: mapped raids (and orphans) by title on their mapped day; not saved
+    for _, item in ipairs(lookup) do
+        local m = item.mapped
+        if m and not item.found then look(item, m, m.title or item.title, m.hour or -1, m.minute or -1, true) end
+    end
+    for _, item in ipairs(orphans) do
+        local m = item.mapped
+        if not item.found then look(item, m, item.title, m.hour or -1, m.minute or -1, true) end
+    end
+    -- D: the rest by title on their own day; not saved, the marker decides
+    for _, row in ipairs(lookup) do
+        if not row.found then look(row, row.clock, row.title, row.clock.hour, row.clock.minute, true) end
+    end
+
+    for _, row in ipairs(lookup) do
+        local found, ev, id = row.found, row.ev, row.id
+        if found then state.pending[id] = nil end
+        if ev.cancelled then
+            row.state = found and "cancelled" or "gone"
+        elseif found then
+            if found.title == row.title and sameTime(found, row.clock) then
+                row.state = "ok"
+            else
+                row.state = "changed"
+                row.oldClock = { year = found.year, month = found.month, day = found.day,
+                    hour = found.hour, minute = found.minute }
+                row.oldTitle = found.title
+                row.timeChanged = not sameTime(found, row.clock)
+            end
+        elseif row.unreadable then
+            row.state = "unknown"
+        elseif state.pending[id] and t - state.pending[id] < PENDING_SECONDS then
+            row.state = "creating"
+        elseif ev.startTime <= t then
+            row.state = "started"
+        else
+            row.state = "missing"
+        end
+    end
+
+    for _, item in ipairs(orphans) do
+        local found, id = item.found, item.id
+        if found then
+            rows[#rows + 1] = {
+                ev = { id = id, title = item.title, startTime = item.start, cancelled = true, leader = "" },
+                id = id, title = item.title, orphan = true, found = found, state = "dropped",
+                clock = { year = found.year, month = found.month, day = found.day, hour = found.hour,
+                    minute = found.minute, wday = date("*t", math.floor(item.start + offset)).wday },
+            }
+        elseif not item.unreadable then
+            map[id] = nil
         end
     end
 
     -- the open/verify steps override the read state
+    expire(t)
     for _, row in ipairs(rows) do
         if state.foreign[row.id] and (row.state == "changed" or row.state == "cancelled" or row.state == "dropped") then
             row.state = "foreign"
-        elseif state.opening[row.id] and row.found then
+        elseif state.open and state.open.id == row.id and row.found then
             row.state = "opening"
         end
-        row.ready = state.ready[row.id]
+        row.ready = state.ready and state.ready.id == row.id and state.ready.action or nil
     end
 
     table.sort(rows, function(a, b)
@@ -547,19 +610,39 @@ function Events.Create(row)
     return true
 end
 
---- Whether the open calendar event is the one of this row (title, and the
--- marker in the description).
+--- Whether the open calendar event is the one of this row: nil when it is
+-- another one (title or time differ - the answer of an earlier request, or
+-- the event open before), else whether the description carries the marker.
 local function openMatches(C, row)
     local okOpen, isOpen = call(C.IsEventOpen)
     if okOpen and isOpen == false then return nil end
     local ok, info = call(C.GetEventInfo)
     if not ok or type(info) ~= "table" then return nil end
-    if row.found and info.title ~= row.found.title then return nil end
+    local found = row.found
+    if found then
+        if info.title ~= found.title then return nil end
+        local tm = type(info.time) == "table" and info.time or nil
+        if tm then
+            if tm.hour ~= nil and tm.hour ~= found.hour then return nil end
+            if tm.minute ~= nil and tm.minute ~= found.minute then return nil end
+            if tm.monthDay ~= nil and tm.monthDay ~= found.day then return nil end
+            if tm.month ~= nil and tm.month ~= found.month then return nil end
+        end
+    end
     return Events.HasMarker(info.description, row.id), info
 end
 
+--- Whether the calendar still lists the row's event at the place it was read
+-- from (the index of a day shifts when another event comes or goes).
+local function stillThere(C, found)
+    local ok, info = call(C.GetDayEvent, found.offset, found.day, found.index)
+    if not ok or type(info) ~= "table" or info.title ~= found.title then return false end
+    local start = type(info.startTime) == "table" and info.startTime or nil
+    return start ~= nil and start.hour == found.hour and start.minute == found.minute
+end
+
 local function act(C, row, action)
-    state.opening[row.id], state.ready[row.id] = nil, nil
+    state.open, state.ready = nil, nil
     local ok, err
     if action == "update" then
         ok, err = setFields(C, row)
@@ -567,8 +650,12 @@ local function act(C, row, action)
         if ok then remember(row) end
     else
         local found = row.found
-        ok, err = call(C.ContextMenuSelectEvent, found.offset, found.day, found.index)
-        if ok then ok, err = call(C.ContextMenuEventRemove) end
+        if not stillThere(C, found) then
+            ok, err = false, "moved"
+        else
+            ok, err = call(C.ContextMenuSelectEvent, found.offset, found.day, found.index)
+            if ok then ok, err = call(C.ContextMenuEventRemove) end
+        end
         if ok then
             local map = db()
             if map then map[row.id] = nil end
@@ -580,40 +667,45 @@ local function act(C, row, action)
     return ok and true or false, err
 end
 
---- Updates or deletes the calendar event of a row: opens it, checks the
--- marker and acts at once if the client has the data; else the row waits
--- for CALENDAR_OPEN_EVENT and the button asks for a second click.
+local function readyFor(id)
+    return state.ready and state.ready.id == id and state.ready.action or nil
+end
+
+--- Updates or deletes the calendar event of a row: opens it and waits for
+-- CALENDAR_OPEN_EVENT, which checks the marker; the button then asks for a
+-- second click (acts at once when the answer comes within the click). Only
+-- one OpenEvent at a time: a new one replaces the one still waiting.
 function Events.Change(row)
     local C = api()
     local okRights, reason = Events.Rights()
     if not okRights then return false, reason end
-    local action = row.ready or ACTIONS[row.state]
+    local ready = readyFor(row.id)
+    local action = ready or ACTIONS[row.state]
     if action ~= "update" and action ~= "delete" then return false, "state" end
     if not row.found then return false, "notfound" end
 
-    if row.ready then
+    if ready then
         local match = openMatches(C, row)
         if match then return act(C, row, action) end
-        state.ready[row.id] = nil
     end
 
     state.foreign[row.id] = nil
-    state.opening[row.id] = { action = action, at = now(), row = row }
+    state.ready = nil
+    state.open = { id = row.id, action = action, at = now(), row = row }
     local ok, err = call(C.OpenEvent, row.found.offset, row.found.day, row.found.index)
     if not ok then
-        state.opening[row.id] = nil
+        state.open = nil
         refresh()
         return false, err
     end
-    local match = openMatches(C, row)
-    if match then return act(C, row, action) end
-    if match == false then
-        state.opening[row.id], state.ready[row.id] = nil, nil
-        state.foreign[row.id] = true
-        call(C.CloseEvent)
-    end
+    -- the answer may come within the call
+    ready = readyFor(row.id)
+    if ready then return act(C, row, ready) end
+    if state.foreign[row.id] then return false, "foreign" end
+    -- show the button again once the wait is over
+    if C_Timer and C_Timer.After then pcall(C_Timer.After, OPEN_SECONDS + 1, refresh) end
     refresh()
-    return false, match == false and "foreign" or "opening"
+    return false, "opening"
 end
 
 --- One click on the row button.
@@ -628,17 +720,24 @@ end
 
 local function onOpenEvent()
     local C = api()
-    if not C then return end
-    for id, entry in pairs(state.opening) do
-        local match = openMatches(C, entry.row)
-        if match then
-            state.ready[id] = entry.action
-            state.opening[id] = nil
-        elseif match == false then
-            state.opening[id] = nil
-            state.foreign[id] = true
-        end
+    local open = state.open
+    if not C or not open then return end
+    local t = now()
+    if t - (open.at or 0) >= OPEN_SECONDS then
+        state.open = nil
+        return refresh()
     end
+    local match = openMatches(C, open.row)
+    if match then
+        state.ready = { id = open.id, action = open.action }
+        state.open = nil
+    elseif match == false then
+        state.open = nil
+        state.foreign[open.id] = t
+        call(C.CloseEvent)
+        if C_Timer and C_Timer.After then pcall(C_Timer.After, OPEN_SECONDS + 1, refresh) end
+    end
+    -- nil: another event (an earlier request) - keep waiting for ours
     refresh()
 end
 
@@ -668,7 +767,9 @@ frame:SetScript("OnEvent", function(_, event, ...)
     elseif event == "CALENDAR_UPDATE_ERROR" then
         local message = ...
         EHS:Print("Kalender: " .. tostring(message or "Fehler"))
-        state.opening, state.ready, state.pending = {}, {}, {}
+        -- the message names no event (a plain text), so it cannot be tied to
+        -- one row: every waiting step starts over
+        state.open, state.ready, state.pending, state.foreign = nil, nil, {}, {}
     end
     refresh()
 end)

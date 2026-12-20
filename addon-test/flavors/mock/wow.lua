@@ -157,7 +157,7 @@ for _, name in ipairs({
     "SetAllPoints", "SetFrameStrata", "RegisterForClicks", "RegisterForDrag",
     "SetMovable", "EnableMouse", "EnableMouseWheel", "SetClampedToScreen", "StartMoving", "StopMovingOrSizing",
     "SetTexCoord", "SetVertexColor", "SetColorTexture", "SetJustifyH", "SetJustifyV",
-    "SetWordWrap", "SetFontObject", "SetMultiLine", "SetAutoFocus", "SetNumeric", "SetMaxLetters",
+    "SetFontObject", "SetMultiLine", "SetAutoFocus", "SetNumeric", "SetMaxLetters",
     "ClearFocus", "SetFocus", "HighlightText", "SetScrollChild", "SetHighlightTexture", "SetEnabled",
     "Enable", "Disable", "SetScale", "UnregisterEvent", "SetToplevel", "SetBlendMode",
     "SetNormalFontObject", "SetHighlightFontObject", "SetDisabledFontObject",
@@ -242,6 +242,8 @@ function Widget:SetHeight(h) self.__height = h end
 function Widget:GetWidth() return self.__width end
 function Widget:GetHeight() return self.__height end
 function Widget:GetStringWidth() return #(self.__text or "") * 6 end
+-- kept so a guard spec can find single-line strings that would be cut
+function Widget:SetWordWrap(wrap) self.__wordWrap = wrap end
 function Widget:SetPoint(point, a, b, c, d)
     self.__points[#self.__points + 1] = { point, a, b, c, d }
 end
@@ -998,22 +1000,39 @@ function C_Calendar.OpenEvent(offset, day, index)
     WoWMock.calendar.open = list[index]
     WoWMock.calendar.openWhere = { list = list, index = index, year = year, month = month, day = day }
     WoWMock.calendar.draft = nil
-    if not WoWMock.calendar.openAsync then WoWMock.Fire("CALENDAR_OPEN_EVENT", "GUILD") end
+    if WoWMock.calendar.openAsync then
+        WoWMock.calendar.openArrived = false
+    else
+        WoWMock.calendar.previous = { event = list[index], where = WoWMock.calendar.openWhere }
+        WoWMock.Fire("CALENDAR_OPEN_EVENT", "GUILD")
+    end
+end
+-- Until the answer arrives (openAsync) the client still holds the event that
+-- was open before (reviewer's assumption, unverified on Forever): IsEventOpen
+-- and GetEventInfo report that one, not nothing.
+local function shownEvent()
+    local cal = WoWMock.calendar
+    if cal.openAsync and not cal.openArrived then
+        local prev = cal.previous
+        return prev and prev.event, prev and prev.where
+    end
+    return cal.open, cal.openWhere
 end
 function C_Calendar.IsEventOpen()
-    if WoWMock.calendar.openAsync and not WoWMock.calendar.openArrived then return false end
-    return WoWMock.calendar.open ~= nil
+    return (shownEvent()) ~= nil
 end
 function C_Calendar.GetEventInfo()
-    if WoWMock.calendar.openAsync and not WoWMock.calendar.openArrived then return nil end
-    local e = WoWMock.calendar.open
+    local e, where = shownEvent()
     if not e then return nil end
     return { title = e.title, description = e.description or "", calendarType = e.calendarType,
-        time = { hour = e.hour, minute = e.minute } }
+        time = { hour = e.hour, minute = e.minute, year = where and where.year, month = where and where.month,
+            monthDay = where and where.day } }
 end
 --- Lets the pending OpenEvent arrive (openAsync).
 function WoWMock.ArriveOpenEvent()
-    WoWMock.calendar.openArrived = true
+    local cal = WoWMock.calendar
+    cal.openArrived = true
+    if cal.open then cal.previous = { event = cal.open, where = cal.openWhere } end
     WoWMock.Fire("CALENDAR_OPEN_EVENT", "GUILD")
 end
 function C_Calendar.UpdateEvent()

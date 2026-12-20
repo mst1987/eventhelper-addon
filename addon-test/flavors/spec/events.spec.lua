@@ -2,7 +2,9 @@
 -- other client's events never, empty/unknown always), order, realm time, the
 -- states (missing, ok, changed, cancelled, gone, dropped, foreign, opening),
 -- one click per write and never one without a click, the marker, the rights,
--- a missing calendar API, the empty states, the tooltips and the rail.
+-- a missing calendar API, the empty states, the tooltips and the rail; one
+-- open at a time with a time limit, two raids of the same name on one day,
+-- and no text cut off on the page.
 local EHS = EventHelperSync
 local Events = EHS.Events
 local FOREVER = WoWMock.flavor == "forever"
@@ -51,7 +53,7 @@ local rows = {}
 for _, child in ipairs(WoWMock.frames) do
     if child.__parent == win.list and child.__kind == "Button" and child.button then rows[#rows + 1] = child end
 end
-expectEqual(#rows, 14, "14 rows built")
+expectEqual(#rows, 13, "13 rows built")
 
 local function shown()
     local out = {}
@@ -186,6 +188,7 @@ WoWMock.AddCalendarEvent(c4.year, c4.month, c4.day, {
 refresh()
 local r4 = rowOf("eh-4")
 expectEqual(r4.data.state, "changed", "time changed")
+expect(EHS.db.calendarEvents["eh-4"] == nil, "a match by title alone is not saved as the mapping")
 expectEqual(r4.state:GetText(), "Zeit geändert", "changed word")
 expectEqual(r4.button:GetText(), "Aktualisieren", "update button")
 WoWMock.Run(r4, "OnEnter")
@@ -230,6 +233,13 @@ expect(called("CloseEvent"), "foreign entry closed")
 expectEqual(rowOf("eh-6").data.state, "foreign", "foreign state")
 expectEqual(rowOf("eh-6").state:GetText(), "fremder Eintrag", "foreign word")
 expect(not rowOf("eh-6").button:IsShown(), "foreign has no button")
+-- "fremder Eintrag" ends after the wait, the button comes back
+local beforeWait = WoWMock.now
+WoWMock.now = beforeWait + Events.OPEN_SECONDS + 1
+refresh()
+expectEqual(rowOf("eh-6").data.state, "changed", "foreign ends after the wait")
+expect(rowOf("eh-6").button:IsShown(), "button back after the wait")
+WoWMock.now = beforeWait
 
 -- Slow open: opening, then a second click ---------------------------------------------------
 
@@ -249,8 +259,82 @@ expect(rowOf("eh-6").button:IsShown(), "second click button shown")
 WoWMock.Click(rowOf("eh-6").button)
 expect(called("UpdateEvent"), "second click updates")
 expectEqual(rowOf("eh-6").data.state, "ok", "updated after second click")
+
+-- One open at a time, a late answer, an error, the time limit -------------------------------
+
+local function entryOf(title)
+    for _, item in ipairs(WoWMock.CalendarEntries()) do
+        if item.entry.title == title then return item end
+    end
+    return nil
+end
+local evFirst, ev6 = rowOf(first).data.ev, rowOf("eh-6").data.ev
+local startFirst, start6 = evFirst.startTime, ev6.startTime
+evFirst.startTime = startFirst + 1800
+ev6.startTime = start6 + 1800
+refresh()
+expectEqual(rowOf(first).data.state, "changed", "first raid moved")
+expectEqual(rowOf("eh-6").data.state, "changed", "eh-6 moved")
+WoWMock.calendar.calls = {}
+WoWMock.Click(rowOf(first).button)
+expectEqual(rowOf(first).data.state, "opening", "first row waits")
+WoWMock.Click(rowOf("eh-6").button)
+expectEqual(countCalls("OpenEvent"), 2, "two opens sent")
+expectEqual(rowOf("eh-6").data.state, "opening", "only the last request waits")
+expectEqual(rowOf(first).data.state, "changed", "the earlier request is given up")
+expectEqual(rowOf(first).button:GetText(), "Aktualisieren", "the earlier row offers its button again")
+-- the late answer to the first request is not taken for eh-6
+local lateFirst = entryOf(rowOf(first).data.title)
+expect(lateFirst, "first raid in the calendar")
+WoWMock.calendar.open = lateFirst.entry
+WoWMock.calendar.openWhere = { year = lateFirst.year, month = lateFirst.month, day = lateFirst.day }
+WoWMock.ArriveOpenEvent()
+expectEqual(rowOf("eh-6").data.state, "opening", "a late answer for another row: still waiting")
+expect(rowOf("eh-6").data.ready == nil and rowOf(first).data.ready == nil, "a late answer makes no row ready")
+expect(not called("UpdateEvent") and not called("CloseEvent"), "a late answer writes and closes nothing")
+-- an error from the calendar starts every waiting step over
+WoWMock.calendar.openArrived = false
+WoWMock.Fire("CALENDAR_UPDATE_ERROR", "Fehler")
+expectEqual(rowOf("eh-6").data.state, "changed", "error: waiting given up")
+expect(rowOf("eh-6").button:IsShown(), "error: button back")
+-- no answer at all: given up after the wait
+WoWMock.Click(rowOf("eh-6").button)
+expectEqual(rowOf("eh-6").data.state, "opening", "waiting again")
+local beforeOpen = WoWMock.now
+WoWMock.now = beforeOpen + Events.OPEN_SECONDS + 1
+refresh()
+expectEqual(rowOf("eh-6").data.state, "changed", "no answer: waiting given up")
+expectEqual(rowOf("eh-6").button:GetText(), "Aktualisieren", "no answer: button back")
+-- an answer after the wait changes nothing
+WoWMock.ArriveOpenEvent()
+expect(rowOf("eh-6").data.ready == nil, "an answer after the wait is dropped")
+expect(not called("UpdateEvent"), "nothing written after the wait")
+WoWMock.now = beforeOpen
+refresh()
+
+-- delete: the day list changed between open and click -> nothing deleted
+ev6.cancelled = true
+refresh()
+expectEqual(rowOf("eh-6").data.state, "cancelled", "eh-6 cancelled")
+WoWMock.calendar.calls = {}
+WoWMock.Click(rowOf("eh-6").button)
+WoWMock.ArriveOpenEvent()
+expectEqual(rowOf("eh-6").button:GetText(), "Jetzt löschen", "delete asks for a second click")
+local place6 = entryOf(rowOf("eh-6").data.title)
+local dayList = WoWMock.calendar.events[("%d-%d-%d"):format(place6.year, place6.month, place6.day)]
+table.insert(dayList, 1, { title = "Andere Gruppe", hour = 1, minute = 0, calendarType = "GUILD_EVENT" })
+WoWMock.Click(rowOf("eh-6").button)
+expect(not called("ContextMenuEventRemove"), "a shifted day list deletes nothing")
+expect(EHS.db.calendarEvents["eh-6"] ~= nil, "mapping kept when nothing was deleted")
+expectEqual(dayList[1].title, "Andere Gruppe", "the other entry is untouched")
+table.remove(dayList, 1)
+ev6.cancelled = false
+evFirst.startTime, ev6.startTime = startFirst, start6
 WoWMock.calendar.openAsync = false
 WoWMock.calendar.openArrived = false
+refresh()
+expectEqual(rowOf(first).data.state, "ok", "first raid back in place")
+expectEqual(rowOf("eh-6").data.state, "ok", "eh-6 back in place")
 
 -- Dropped (left the data, still in the calendar) ---------------------------------------------
 
@@ -372,4 +456,86 @@ expectEqual(main.navs.events.badge:IsShown(), false, "no badge without the calen
 ok, err = pcall(Events.Open)
 expect(ok, "Open without C_Calendar: " .. tostring(err))
 C_Calendar = savedCalendar
+refresh()
+
+-- Two raids with the same name on one day ------------------------------------------------------
+-- 21:00 is created and mapped, 19:00 is new: the 19:00 row must not take over
+-- the 21:00 entry by its title, and creating it makes a second entry, not a
+-- duplicate of the first.
+
+local base = WoWMock.now + 9 * 86400
+local bc = Events.RealmClock(base)
+local midnight = base - bc.hour * 3600 - bc.minute * 60
+local s19, s21 = midnight + 19 * 3600, midnight + 21 * 3600
+local evList = EventHelperSync_Events.events
+local function sameNameRaid(id, start)
+    return { id = id, title = "Black Temple", startTime = start, endTime = nil, leader = "", signups = nil,
+        cancelled = false, category = "Raid", server = "", url = "", gameVersion = "" }
+end
+evList[#evList + 1] = sameNameRaid("eh-20", s19)
+evList[#evList + 1] = sameNameRaid("eh-21", s21)
+refresh()
+expectEqual(rowOf("eh-20").data.state, "missing", "19:00 missing")
+expectEqual(rowOf("eh-21").data.state, "missing", "21:00 missing")
+WoWMock.calendar.calls = {}
+WoWMock.Click(rowOf("eh-21").button)
+refresh()
+expectEqual(rowOf("eh-21").data.state, "ok", "21:00 created")
+expectEqual(rowOf("eh-20").data.state, "missing", "19:00 does not take the 21:00 entry")
+expect(EHS.db.calendarEvents["eh-20"] == nil, "19:00 not mapped to the 21:00 entry")
+expectEqual(countCalls("CreateGuildSignUpEvent"), 1, "one event created")
+WoWMock.Click(rowOf("eh-20").button)
+refresh()
+expectEqual(rowOf("eh-20").data.state, "ok", "19:00 created")
+expectEqual(rowOf("eh-21").data.state, "ok", "21:00 still ok")
+expectEqual(countCalls("CreateGuildSignUpEvent"), 2, "two events, no duplicate")
+refresh()
+expectEqual(rowOf("eh-20").data.state .. "," .. rowOf("eh-21").data.state, "ok,ok", "stable after a refresh")
+local blackTemple = 0
+for _, item in ipairs(WoWMock.CalendarEntries()) do
+    if item.entry.title == "Black Temple" then blackTemple = blackTemple + 1 end
+end
+expectEqual(blackTemple, 2, "two calendar entries named Black Temple")
+
+-- No text is cut off ---------------------------------------------------------------------------
+-- Name and state wrap; every single-line text on the page fits its width
+-- (mock measure: 6 px per byte, colour codes removed).
+
+local ev4Title = ev4.title
+ev4.title = "Gildentreffen mit Verlosung und anschließendem Umtrunk in Shattrath"
+ev6.startTime = ev6.startTime + 3600
+Events.state.foreign["eh-6"] = WoWMock.now
+refresh()
+local longRow = rowOf("eh-4")
+expectEqual(longRow.name.__wordWrap, true, "name wraps")
+expectEqual(longRow.state.__wordWrap, true, "state wraps")
+expectEqual(longRow.name:GetText(), ev4.title, "full name, not shortened")
+expect(not longRow.name:GetText():find("...", 1, true), "no ellipsis in the name")
+expectEqual(rowOf("eh-6").state:GetText(), "fremder Eintrag", "foreign word shown in full")
+
+local function under(widget, root)
+    local p = widget.__parent
+    while p do
+        if p == root then return true end
+        p = p.__parent
+    end
+    return false
+end
+local checked = 0
+for _, w in ipairs(WoWMock.frames) do
+    if w.__kind == "FontString" and under(w, win) and w.__wordWrap == false then
+        local width = w.__width or 0
+        if width <= 0 and w.__parent and w.__parent.__kind == "Button" then width = w.__parent.__width or 0 end
+        local text = (w.__text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        if width > 0 and text ~= "" then
+            checked = checked + 1
+            expect(#text * 6 <= width, ("single-line text fits: %q in %d px"):format(text, width))
+            expect(not text:find("...", 1, true), "no ellipsis: " .. text)
+        end
+    end
+end
+expect(checked > 10, "single-line texts checked: " .. checked)
+ev4.title = ev4Title
+ev6.startTime = ev6.startTime - 3600
+Events.state.foreign["eh-6"] = nil
 refresh()

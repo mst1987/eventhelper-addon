@@ -18,8 +18,8 @@
  *
  * Das Addon: das Zip wird hier selbst gelesen (readZip, nur "stored" und
  * "deflate" — mehr erzeugt Compress-Archive nicht) und Datei für Datei atomar
- * in den Addon-Ordner geschrieben. CouncilData.lua und GuildBankData.lua
- * bleiben stehen: die schreibt das Sync-Tool selbst, im Zip liegen nur leere
+ * in den Addon-Ordner geschrieben. CouncilData.lua, GuildBankData.lua und
+ * EventsData.lua bleiben stehen: die schreibt das Sync-Tool selbst, im Zip liegen nur leere
  * Platzhalter. Neue Dateien in der .toc und neue Bilder (media/*.tga) lädt
  * WoW erst nach einem Neustart des Spiels, geänderte schon nach /reload —
  * deshalb wird beides unterschieden.
@@ -37,6 +37,7 @@ const { spawn } = require("child_process");
 const wowPaths = require("./wowPaths");
 const { writeAtomic, COUNCIL_FILE } = require("./council");
 const { HANDOUTS_FILE } = require("./guildbankHandouts");
+const { EVENTS_FILE } = require("./events");
 const { SYNC_VERSION } = require("./uploader");
 
 const REPO = "mst1987/eventhelper-addon";
@@ -53,7 +54,7 @@ const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 // No bytes for this long: the download is stuck, give up and say so.
 const STALL_MS = 30 * 1000;
 // Diese Dateien schreibt das Sync-Tool; ein Update darf sie nicht leeren.
-const PRESERVED_FILES = [COUNCIL_FILE, HANDOUTS_FILE];
+const PRESERVED_FILES = [COUNCIL_FILE, HANDOUTS_FILE, EVENTS_FILE];
 
 class UpdateError extends Error {
     constructor(message) {

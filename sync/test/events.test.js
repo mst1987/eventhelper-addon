@@ -102,6 +102,14 @@ describe("normalizeEvent", () => {
         expect(e).toMatchObject({ id: "rh-123", startTime: 1792000000, endTime: 1792012600, signups: 9, cancelled: false });
     });
 
+    it("entfernt | aus Titel, Leitung und Kategorie (Escape-Zeichen im Spiel)", () => {
+        const e = normalizeEvent(event({ title: "Gruul |cffff0000rot|r | SSC", leader: "|Hplayer:x|h", category: "Raid|n" }));
+        expect(e.title).toBe("Gruul cffff0000rot r SSC");
+        expect(e.leader).toBe("Hplayer:x h");
+        expect(e.category).toBe("Raid n");
+        expect([e.title, e.leader, e.category].some((t) => t.includes("|"))).toBe(false);
+    });
+
     it("lässt endTime und signups bei fehlenden Werten auf null", () => {
         const e = normalizeEvent(event({ endTime: null, signups: undefined }));
         expect(e.endTime).toBeNull();
@@ -121,6 +129,9 @@ describe("normalizeEvent", () => {
 
     it("verwirft Events ohne Kennung oder Startzeit", () => {
         expect(normalizeEvent(event({ id: "" }))).toBeNull();
+        // nothing left after cleaning: no marker "[EH ]" in the calendar
+        expect(normalizeEvent(event({ id: " ] | " }))).toBeNull();
+        expect(normalizeEvent(event({ id: "rh|12" })).id).toBe("rh12");
         expect(normalizeEvent(event({ startTime: null }))).toBeNull();
         expect(normalizeEvent(null)).toBeNull();
     });

@@ -81,9 +81,12 @@ function validateEvents(payload) {
     return payload;
 }
 
-/** A plain text the game font can show (Latin-1, no emojis). */
+/**
+ * A plain text the game font can show (Latin-1, no emojis). "|" starts an
+ * escape sequence in the game (colours, links, textures): never pass one on.
+ */
 function gameText(value) {
-    return cleanGameText(value == null ? "" : String(value));
+    return cleanGameText(value == null ? "" : String(value).replace(/\|/g, " "));
 }
 
 /**
@@ -93,14 +96,17 @@ function gameText(value) {
 function normalizeEvent(raw) {
     if (!raw || typeof raw !== "object") return null;
     const id = typeof raw.id === "number" ? String(raw.id) : raw.id;
-    if (typeof id !== "string" || !id.trim()) return null;
+    if (typeof id !== "string") return null;
+    // The id ends up in the calendar marker "[EH <id>]": keep it plain, and
+    // drop the event when nothing is left of it.
+    const plainId = toLatin1(id.trim()).replace(/[\s\]|]/g, "");
+    if (!plainId) return null;
     const startTime = toUnix(raw.startTime);
     if (!startTime) return null;
     const endTime = toUnix(raw.endTime);
     const signups = Number(raw.signups);
     return {
-        // The id ends up in the calendar marker "[EH <id>]": keep it plain.
-        id: toLatin1(id.trim()).replace(/[\s\]]/g, ""),
+        id: plainId,
         title: gameText(raw.title),
         startTime,
         // null is left out by toLua, so the addon sees nil.

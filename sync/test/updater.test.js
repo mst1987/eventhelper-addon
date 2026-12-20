@@ -81,6 +81,7 @@ function addonZip(toc = TOC_SAME_FILES) {
         "EventHelperSync/Core.lua": "-- neu",
         "EventHelperSync/CouncilData.lua": "-- Platzhalter",
         "EventHelperSync/GuildBankData.lua": "-- Platzhalter",
+        "EventHelperSync/EventsData.lua": "-- Platzhalter",
         "EventHelperSync/media/icon.tga": "bild",
     });
 }
@@ -144,6 +145,7 @@ function installedAddon(name = "_anniversary_") {
     fs.writeFileSync(path.join(dir, "EventHelperSync.toc"), TOC_OLD);
     fs.writeFileSync(path.join(dir, "Core.lua"), "-- alt");
     fs.writeFileSync(path.join(dir, "CouncilData.lua"), "-- echte Council-Daten");
+    fs.writeFileSync(path.join(dir, "EventsData.lua"), "-- echte Events");
     fs.mkdirSync(path.join(dir, "media"), { recursive: true });
     fs.writeFileSync(path.join(dir, "media", "icon.tga"), "altes bild");
     return dir;
@@ -267,6 +269,7 @@ describe("installAddonFiles", () => {
         expect(fs.readFileSync(path.join(dir, "EventHelperSync.toc"), "utf8")).toBe(TOC_SAME_FILES);
         expect(fs.readFileSync(path.join(dir, "CouncilData.lua"), "utf8")).toBe("-- echte Council-Daten");
         expect(fs.readFileSync(path.join(dir, "GuildBankData.lua"), "utf8")).toBe("-- Platzhalter");
+        expect(fs.readFileSync(path.join(dir, "EventsData.lua"), "utf8")).toBe("-- echte Events");
         expect(fs.readFileSync(path.join(dir, "media", "icon.tga"), "utf8")).toBe("bild");
         expect(r).toEqual({ files: 4, restartNeeded: false });
     });

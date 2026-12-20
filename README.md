@@ -524,7 +524,7 @@ Der Bereich **„Events"** im Hauptfenster listet die kommenden Raids und Events
 - **Nur eigene Einträge:** Das Addon schreibt ans Ende der Beschreibung die Kennung `[EH <id>]` und ändert oder löscht nur Einträge, die sie tragen. Ein gleichnamiger Eintrag ohne Kennung steht als „fremder Eintrag" in der Liste und bleibt unangetastet. „entfällt" erkennt das Addon nur für Einträge, die es selbst angelegt oder zugeordnet hat (`EventHelperSyncDB.calendarEvents`).
 - **Je Client:** Ein Event mit `gameVersion` eines anderen Clients (`tbc`, `forever`) erscheint dort nicht, `classic` nie; Events ohne Angabe überall.
 - **Realm-Zeit:** Datum und Uhrzeit rechnet das Addon von Unix-Sekunden in die Uhr des Realms um (`C_DateAndTime.GetCurrentCalendarTime` gegen `GetServerTime`, auf die Viertelstunde gerundet).
-- **Rechte:** Ohne Gilde oder ohne Kalenderrechte (`CanEditGuildEvent`) bleiben die Knöpfe gesperrt; der Tooltip sagt warum.
+- **Rechte:** Ohne Gilde oder wenn der Kalender keine Events zulässt (`C_Calendar.CanAddEvent`) bleiben die Knöpfe gesperrt; der Tooltip sagt warum. `CanEditGuildEvent` sperrt nicht: Auf WoW Forever meldet es selbst für den Gildenleiter `false`. Fehlt einem Rang das Recht, meldet der Server das beim Anlegen (Chat „Kalender: …“).
 - Die Zahl an der Leiste zählt die Zeilen mit offenem Klick. Der Knopf „Kalender öffnen" öffnet den Blizzard-Kalender. Ist der Stand älter als drei Tage, wird die Stand-Zeile rot.
 
 ---
@@ -825,7 +825,7 @@ Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Real
 {
   "format": "eventhelper-events", "version": 1,
   "generatedAt": 1791236400,           // Unix-Sekunden (der Server schickt ISO)
-  "syncVersion": "1.20.1",
+  "syncVersion": "1.20.2",
   "events": [{
     "id": "eh-123",                    // "eh-<id>" oder "rh-<id>" (Raid-Helper), wird zur Kennung [EH eh-123]
     "title": "Karazhan Mittwoch",

@@ -477,6 +477,65 @@ describe("webui", () => {
         });
     });
 
+    describe("Kalender-Events", () => {
+        const EVENTS = {
+            fetching: false, lastFetch: 1700000000000, generatedAt: 1792000000, events: 1,
+            list: [{ id: "rh-1", title: "Hyjal 20er", startTime: 1792100000, gameVersion: "tbc", cancelled: false }],
+            files: ["A/EventsData.lua"], lastError: null, unsupported: false, changedAt: 0,
+        };
+
+        it("liefert den Stand samt Event-Liste mit /api/state", async () => {
+            const runner = fakeRunner();
+            runner.state.events = EVENTS;
+            await startUI(runner);
+            const body = await (await get("/api/state")).json();
+            expect(body.events).toEqual(EVENTS);
+        });
+
+        it("liefert null, solange der Runner keine Events kennt", async () => {
+            await startUI(fakeRunner());
+            expect((await (await get("/api/state")).json()).events).toBeNull();
+        });
+
+        it("holt auf Klick sofort und meldet das Ergebnis", async () => {
+            const runner = fakeRunner({ refreshEvents: jest.fn(async () => ({ events: 1 })) });
+            runner.state.events = EVENTS;
+            await startUI(runner);
+            const res = await post("/api/events");
+            expect(res.status).toBe(200);
+            expect(runner.refreshEvents).toHaveBeenCalledWith({ force: true });
+            expect((await res.json()).events.events).toBe(1);
+        });
+
+        it("ein Server ohne Route ist kein Fehler, sondern kommt als unsupported an", async () => {
+            const runner = fakeRunner({ refreshEvents: jest.fn(async () => null) });
+            runner.state.events = { ...EVENTS, unsupported: true, list: [] };
+            await startUI(runner);
+            const res = await post("/api/events");
+            expect(res.status).toBe(200);
+            expect((await res.json()).events.unsupported).toBe(true);
+        });
+
+        it("reicht einen Fehler beim Holen als Meldung durch", async () => {
+            const runner = fakeRunner({ refreshEvents: jest.fn(async () => null) });
+            runner.state.events = { ...EVENTS, lastError: { at: 1, message: "Server weg" } };
+            await startUI(runner);
+            const res = await post("/api/events");
+            expect(res.status).toBe(502);
+            expect((await res.json()).error).toBe("Server weg");
+        });
+
+        it("hat die Kachel unter Weiteres, den Knopf und die Automatik-Zeile in den Einstellungen", async () => {
+            await startUI(fakeRunner());
+            const html = await (await get("/")).text();
+            expect(html).toContain('kicker: "Kalender-Events"');
+            expect(html).toContain('data-act="events"');
+            expect(html).toContain("Events holen");
+            expect(html).toContain('id="auto-events"');
+            expect(html).toContain("d.events.changedAt > sv");
+        });
+    });
+
     describe("Council-Daten", () => {
         const COUNCIL = {
             fetching: false, lastFetch: 1700000000000, generatedAt: 1791234567, raiders: 24,

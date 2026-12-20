@@ -161,6 +161,11 @@ function createRunner(options = {}) {
             lastFetch: 0,
             generatedAt: 0,
             events: 0,
+            /**
+             * The fetched events, trimmed for the tile in the browser:
+             * [{ id, title, startTime (unix s), gameVersion, cancelled }].
+             */
+            list: [],
             files: [],
             lastError: null,
             unsupported: false,
@@ -499,6 +504,13 @@ function createRunner(options = {}) {
                     lastFetch: Date.now(),
                     generatedAt: Number(result.payload.generatedAt) || 0,
                     events: result.events,
+                    list: result.payload.events.map((e) => ({
+                        id: e.id,
+                        title: e.title,
+                        startTime: e.startTime,
+                        gameVersion: e.gameVersion || "",
+                        cancelled: e.cancelled === true,
+                    })),
                     files: result.files,
                     unsupported: false,
                     lastError: result.errors.length ? { at: Date.now(), message: result.errors.join("; ") } : null,
@@ -522,6 +534,7 @@ function createRunner(options = {}) {
                     // An older EventHelper without the route: nothing to fix
                     // on this side, so no log line.
                     ev.unsupported = true;
+                    ev.list = [];
                     ev.lastError = null;
                     noteConnection(null);
                     return null;

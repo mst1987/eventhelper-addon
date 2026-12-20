@@ -420,6 +420,7 @@ module.exports.PAGE = String.raw`<!doctype html>
         <div class="static-lines">
           <span id="auto-council">Council-Daten: alle 15 Minuten und nach jedem Upload</span>
           <span id="auto-handouts">Ausgabeliste: alle 5 Minuten und nach jedem Upload</span>
+          <span id="auto-events">Events: alle 15 Minuten</span>
           <span>Council-Kategorien und Filter stellt die Webseite ein; im Spiel sichtbar nach /reload (<code>/ehc</code>, <code>/ehs bank</code>).</span>
         </div>
       </section>
@@ -438,6 +439,7 @@ module.exports.PAGE = String.raw`<!doctype html>
           <button type="button" class="action" data-act="upload-all" id="act-upload"><img src="${ICONS.upload}" alt="">Loot hochladen</button>
           <button type="button" class="action" data-act="council" id="act-council"><img src="${ICONS.council}" alt="">Council holen</button>
           <button type="button" class="action" data-act="handouts" id="act-handouts"><img src="${ICONS.handouts}" alt="">Ausgabeliste holen</button>
+          <button type="button" class="action" data-act="events" id="act-events"><img src="${ICONS.events}" alt="">Events holen</button>
         </div>
       </section>
 
@@ -512,6 +514,7 @@ const ICON = {
   guildbank: "${ICONS.guildbank}",
   handouts: "${ICONS.handouts}",
   levelhelper: "${ICONS.levelhelper}",
+  events: "${ICONS.events}",
 };
 // Die SVG_*-Konstanten oben leben nur in Node; was das Seiten-Skript selbst
 // braucht, muss hier hinein (sonst "SVG_RELOAD is not defined", 1.16.4).
@@ -774,6 +777,20 @@ const actions = {
       flash(files
         ? plural(r.handouts.handouts, "Posten", "Posten") + " in " + files + " Addon-Ordner geschrieben – im Spiel /reload."
         : "Ausgabeliste geholt, aber kein Addon-Ordner gefunden.", files ? "ok" : "err");
+      refresh();
+    });
+  },
+  events() {
+    run("events", async () => {
+      const r = await post("/api/events");
+      const ev = r.events || {};
+      const files = (ev.files || []).length;
+      if (ev.unsupported) flash("Der Server kennt die Kalender-Events noch nicht.", "err");
+      else {
+        flash(files
+          ? plural(ev.events || 0, "Event", "Events") + " in " + files + " Addon-Ordner geschrieben – im Spiel /reload."
+          : "Events geholt, aber kein Addon-Ordner gefunden.", files ? "ok" : "err");
+      }
       refresh();
     });
   },
@@ -1342,6 +1359,19 @@ function handoutsFor(h, v) {
   const banks = h.perBank.filter((b) => b.guildId === v.guildId && (!b.gameVersion || b.gameVersion === v.id));
   return { ...h, banks: banks.length, handouts: banks.reduce((sum, b) => sum + (b.handouts || 0), 0) };
 }
+// Upcoming, not cancelled events of the picked game version, soonest first.
+// Events without a game version count everywhere; so does every event while
+// the view has no version (older server, "Ohne Server").
+function eventsFor(ev, v) {
+  if (!ev) return ev;
+  const id = v && v.id ? String(v.id).toLowerCase() : "";
+  const now = Date.now();
+  const upcoming = (ev.list || [])
+    .filter((e) => !e.cancelled && Number(e.startTime) * 1000 >= now)
+    .filter((e) => !id || !e.gameVersion || String(e.gameVersion).toLowerCase() === id)
+    .sort((a, b) => a.startTime - b.startTime);
+  return { ...ev, upcoming };
+}
 
 function councilSummary(c) {
   return plural((c.categories || []).length, "Kategorie", "Kategorien") + " · " + c.raiders + " Raider";
@@ -1504,6 +1534,43 @@ function handoutsTileBase(h) {
   return { ...t, value, sub, subErr, subTitle, dot, dotTitle };
 }
 
+// "Mo 28.12. 19:15"
+function eventWhen(sec) {
+  const d = new Date(sec * 1000);
+  return ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"][d.getDay()] + " " + pad(d.getDate()) + "." + pad(d.getMonth() + 1) + ". " + hhmm(sec * 1000);
+}
+
+function eventsTile(ev) {
+  return withFetch(eventsTileBase(ev), "events", "Events jetzt holen", busy.has("events") || !!(ev && ev.fetching));
+}
+
+function eventsTileBase(ev) {
+  const t = { kicker: "Kalender-Events", icon: ICON.events };
+  if (!ev || (!ev.lastFetch && !ev.lastError && !ev.fetching)) {
+    return { ...t, value: "Noch nicht geholt", sub: configured() ? "Wird gleich geholt" : "Nach der Einrichtung", dot: "", dotTitle: "Noch nichts" };
+  }
+  if (ev.unsupported) {
+    return { ...t, value: "Nicht geholt", sub: "Server kennt die Kalender-Events noch nicht", subErr: true, dot: "medium", dotTitle: "Server zu alt" };
+  }
+  const up = ev.upcoming || [];
+  const value = up.length ? up.length + " kommende" : "Keine kommenden";
+  const title = up.map((e) => eventWhen(e.startTime) + "  " + e.title).join("\n");
+  if (ev.lastError && (!ev.lastFetch || ev.lastError.at >= ev.lastFetch)) {
+    return { ...t, value: ev.generatedAt ? value : "Nicht geholt", title, sub: ev.lastError.message, subErr: true, dot: "high", dotTitle: "Fehler" };
+  }
+  if (!ev.lastFetch) return { ...t, value: "Wird geholt …", sub: "", dot: "", dotTitle: "" };
+  const at = "Stand " + stamp(ev.generatedAt ? ev.generatedAt * 1000 : ev.lastFetch);
+  let sub = up.length ? "Nächster: " + up[0].title + ", " + eventWhen(up[0].startTime) + " · " + at : at;
+  const noDir = !(ev.files || []).length;
+  if (noDir) sub += " · kein Addon-Ordner gefunden";
+  return {
+    ...t, value, sub, title,
+    subErr: noDir,
+    dot: noDir ? "high" : up.length ? "good" : "",
+    dotTitle: noDir ? "Kein Addon-Ordner gefunden" : up.length ? "Im Spielkalender nach /reload" : "Keine kommenden Events",
+  };
+}
+
 function rowHtml(r) {
   let html = '<div class="row"><span class="state ' + r.kind + '">' + esc(STATE_WORDS[r.kind]) + "</span>"
     + '<span class="row-text"><span class="row-title" title="' + esc(r.title) + '">' + esc(r.title) + "</span>"
@@ -1625,9 +1692,10 @@ function renderDataStrip(d) {
   let newest = 0;
   if (sv && d.council && d.council.changedAt > sv) { parts.push("Council"); newest = Math.max(newest, d.council.changedAt); }
   if (sv && d.handouts && d.handouts.changedAt > sv) { parts.push("Ausgabeliste"); newest = Math.max(newest, d.handouts.changedAt); }
+  if (sv && d.events && d.events.changedAt > sv) { parts.push("Events"); newest = Math.max(newest, d.events.changedAt); }
   $("strip").hidden = !parts.length;
-  if (parts.length) $("strip-text").textContent = parts.join(" und ") + " von " + stamp(newest) + " · im Spiel /reload";
-
+  const list = parts.length > 1 ? parts.slice(0, -1).join(", ") + " und " + parts[parts.length - 1] : parts.join("");
+  if (parts.length) $("strip-text").textContent = list + " von " + stamp(newest) + " · im Spiel /reload";
 }
 
 // "Weiteres" of the picked version: Council and handouts of its server, the
@@ -1636,6 +1704,7 @@ function renderTiles(d, v) {
   const tiles = [councilTile(councilFor(d.council, v))];
   if (!v || !v.id || v.id === d.fileVersion) tiles.push(guildBankTile(d.guildBank));
   tiles.push(handoutsTile(handoutsFor(d.handouts, v)));
+  tiles.push(eventsTile(eventsFor(d.events, v)));
   if (d.levelHelper && d.levelHelper.show) tiles.push(levelHelperTile(d.levelHelper));
   setHtml($("tiles"), tiles.map(tileHtml).join(""));
 }
@@ -1740,12 +1809,14 @@ function renderSettings() {
   const mins = (ms, def) => Math.round((ms || def * 60000) / 60000);
   $("auto-council").textContent = "Council-Daten: alle " + mins(iv.councilMs, 15) + " Minuten und nach jedem Upload";
   $("auto-handouts").textContent = "Ausgabeliste: alle " + mins(iv.handoutsMs, 5) + " Minuten und nach jedem Upload";
+  $("auto-events").textContent = "Events: alle " + mins(iv.eventsMs, 15) + " Minuten";
 
   const up = $("act-upload");
   up.disabled = busy.has("upload") || d.uploading || !d.file;
   up.title = d.file ? "Alles aus der Addon-Datei hochladen" : "Keine Addon-Datei gefunden";
   $("act-council").disabled = busy.has("council");
   $("act-handouts").disabled = busy.has("handouts");
+  $("act-events").disabled = busy.has("events");
   $("btn-test").disabled = busy.has("test");
   $("btn-save").disabled = busy.has("save");
 }

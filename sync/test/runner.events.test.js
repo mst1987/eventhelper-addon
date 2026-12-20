@@ -98,11 +98,31 @@ describe("refreshEvents", () => {
         expect(runner.state.log.filter((e) => /Events: 2 kommende in 1 Addon-Ordner/.test(e.text))).toHaveLength(1);
     });
 
+    it("gibt der Kachel Titel, Start, Spielversion und Absage jedes Events mit", async () => {
+        events.syncEvents.mockResolvedValueOnce({
+            ...RESULT,
+            payload: {
+                ...RESULT.payload,
+                events: [
+                    { id: "rh-1", title: "Hyjal 20er", startTime: 1792100000, gameVersion: "tbc", cancelled: false, leader: "X", signups: 12 },
+                    { id: "rh-2", title: "Kara", startTime: 1792200000, gameVersion: "", cancelled: true },
+                ],
+            },
+        });
+        const runner = createRunner();
+        expect(runner.state.events.list).toEqual([]);
+        await runner.refreshEvents({ force: true });
+        expect(runner.state.events.list).toEqual([
+            { id: "rh-1", title: "Hyjal 20er", startTime: 1792100000, gameVersion: "tbc", cancelled: false },
+            { id: "rh-2", title: "Kara", startTime: 1792200000, gameVersion: "", cancelled: true },
+        ]);
+    });
+
     it("überspringt einen Server ohne Route (404) still", async () => {
         events.syncEvents.mockRejectedValue(new events.EventsError("alt", { status: 404 }));
         const runner = createRunner();
         await expect(runner.refreshEvents({ force: true })).resolves.toBeNull();
-        expect(runner.state.events).toMatchObject({ unsupported: true, lastError: null, fetching: false });
+        expect(runner.state.events).toMatchObject({ unsupported: true, lastError: null, fetching: false, list: [] });
         expect(runner.state.log.some((e) => /Events/.test(e.text))).toBe(false);
     });
 

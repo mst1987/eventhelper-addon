@@ -158,6 +158,7 @@ function createWebUI(runner, { onQuit, updater } = {}) {
                     council: s.council || null,
                     guildBank: s.guildBank || null,
                     handouts: s.handouts || null,
+                    events: s.events || null,
                     levelHelper: s.levelHelper || null,
                     log: s.log,
                     logLimit: s.logLimit || s.log.length,
@@ -273,6 +274,21 @@ function createWebUI(runner, { onQuit, updater } = {}) {
                     return;
                 }
                 json(res, 200, { ok: true, handouts });
+                return;
+            }
+
+            // "Events holen": fetch the upcoming raid events at once
+            // (lib/events.js) instead of waiting for the 15-minute interval.
+            // A server without the route is no error: the tile says so.
+            if (req.method === "POST" && parsed.pathname === "/api/events") {
+                const result = await runner.refreshEvents({ force: true });
+                const events = runner.state.events || {};
+                if (!result && !events.unsupported) {
+                    const message = events.lastError ? events.lastError.message : "Events nicht geholt.";
+                    json(res, 502, { error: message });
+                    return;
+                }
+                json(res, 200, { ok: true, events });
                 return;
             }
 

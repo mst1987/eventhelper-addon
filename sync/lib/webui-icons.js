@@ -29,4 +29,15 @@ module.exports = {
         + '<path d="M41 15l3-3" stroke="#e0b64a" stroke-width="3" stroke-linecap="round"/>'
         + "</svg>",
     ),
+    // events: a calendar sheet, drawn as SVG in the same style as levelhelper
+    events: svgIcon(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">'
+        + '<rect width="56" height="56" rx="6" fill="#2b2415"/>'
+        + '<rect x="1" y="1" width="54" height="54" rx="5" fill="none" stroke="#7a6320" stroke-width="2"/>'
+        + '<rect x="11" y="14" width="34" height="31" rx="3" fill="#1a160c" stroke="#e0b64a" stroke-width="3"/>'
+        + '<path d="M11 23h34" stroke="#e0b64a" stroke-width="3"/>'
+        + '<path d="M19 9v9M37 9v9" stroke="#e0b64a" stroke-width="3" stroke-linecap="round"/>'
+        + '<path d="M18 30h4M26 30h4M34 30h4M18 37h4M26 37h4" stroke="#f4d98a" stroke-width="3" stroke-linecap="round"/>'
+        + "</svg>",
+    ),
 };

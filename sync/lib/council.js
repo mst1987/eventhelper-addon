@@ -603,6 +603,6 @@ function writeToAddonDirs(config, fileName, text, { roots } = {}) {
 
 module.exports = {
     syncCouncil, fetchCouncil, loadCouncil, validateCouncil, wrapV1, normalizeCouncil, normalizeCouncilV4, councilForVersion,
-    cleanCategoryName, countRaiders, buildCouncilFile, toLua, luaString, toLatin1, writeAtomic, writeToAddonDirs, CouncilError,
+    cleanCategoryName, cleanGameText, countRaiders, buildCouncilFile, toLua, luaString, toLatin1, writeAtomic, writeToAddonDirs, CouncilError,
     COUNCIL_FORMAT, COUNCIL_VERSION, COUNCIL_SERVER_VERSION, COUNCIL_FILE, COUNCIL_GLOBAL,
 };

@@ -19,6 +19,7 @@ const {
 } = require("./uploader");
 const council = require("./council");
 const handouts = require("./guildbankHandouts");
+const events = require("./events");
 const levelhelper = require("./levelhelper");
 
 // Wie viele Log-Zeilen aufgehoben werden. Genug für einen Raid-Abend, wenig
@@ -44,6 +45,11 @@ const HANDOUTS_MIN_GAP_MS = 60 * 1000;
 // After a failed report of ticked entries: wait this long before the next
 // try (a changed file retries at once).
 const HANDOUTS_REPORT_RETRY_MS = 5 * 60 * 1000;
+// Upcoming raid events for the in-game calendar (lib/events.js): every 15
+// minutes, plus at start, after uploads and on new settings. Automatic
+// occasions within a minute fall together, like the council.
+const EVENTS_INTERVAL_MS = 15 * 60 * 1000;
+const EVENTS_MIN_GAP_MS = 60 * 1000;
 
 // LevelHelper runs and achievements (lib/levelhelper.js): after a failed
 // upload wait this long (a changed LevelHelper file retries at once); the list
@@ -100,7 +106,7 @@ function createRunner(options = {}) {
         /** How many log lines are kept (for "the last N entries" in the UI). */
         logLimit: LOG_LIMIT,
         /** The automatic intervals, for the settings view. */
-        intervals: { councilMs: COUNCIL_INTERVAL_MS, handoutsMs: HANDOUTS_INTERVAL_MS },
+        intervals: { councilMs: COUNCIL_INTERVAL_MS, handoutsMs: HANDOUTS_INTERVAL_MS, eventsMs: EVENTS_INTERVAL_MS },
         /**
          * Whether the server was reachable with the token at the last request
          * that says so (connection test, upload, raid list, council, handouts):
@@ -146,6 +152,21 @@ function createRunner(options = {}) {
             lastReport: null,
             reportError: null,
         },
+        /**
+         * Upcoming raid events (EventsData.lua): the last download, for the
+         * status line. unsupported: the server answered 404 (no route yet).
+         */
+        events: {
+            fetching: false,
+            lastFetch: 0,
+            generatedAt: 0,
+            events: 0,
+            files: [],
+            lastError: null,
+            unsupported: false,
+            /** When EventsData.lua was last written with changed content (ms), 0 = never. */
+            changedAt: 0,
+        },
     };
 
     let cfg = config.load();
@@ -174,6 +195,11 @@ function createRunner(options = {}) {
     let handoutsReportRetryAt = 0;
     let councilSignature = "";
     let handoutsContent = "";
+    let eventsTimer = null;
+    let eventsRun = null;
+    let eventsAgain = false;
+    let eventsSignature = "";
+    let eventsContent = "";
     let handoutsHad = 0;
     // LevelHelper upload: the found installations, the file stamp of the last
     // good pass, the pause after a failure, and "the server has no endpoint".
@@ -431,6 +457,91 @@ function createRunner(options = {}) {
             if (handoutsAgain) {
                 handoutsAgain = false;
                 refreshHandouts({ force: true });
+            }
+        });
+        return run;
+    }
+
+    /**
+     * Fetch the upcoming raid events and write EventsData.lua into every
+     * installed addon folder (lib/events.js).
+     *
+     * Never throws and never rejects, like refreshHandouts(). A server
+     * without the route (404) is skipped quietly: state.events.unsupported,
+     * no error in the log. A successful fetch is logged only when the list
+     * changed.
+     *
+     * @param {{ force?: boolean }} [options]  force: also right after the last
+     *   fetch, and with a message when nothing is set up.
+     * @returns {Promise<object|null>} the result of syncEvents(), else null
+     */
+    function refreshEvents({ force = false } = {}) {
+        if (eventsRun) {
+            if (force) eventsAgain = true;
+            return eventsRun;
+        }
+        const ev = state.events;
+        if (!force && ev.lastFetch && Date.now() - ev.lastFetch < EVENTS_MIN_GAP_MS) return Promise.resolve(null);
+        ev.fetching = true;
+        const run = (async () => {
+            try {
+                if ((config.missing(cfg) || []).length) {
+                    if (force) throw new Error("Noch nicht eingerichtet — Adresse und Token fehlen.");
+                    return null;
+                }
+                const result = await events.syncEvents(cfg);
+                noteConnection(null);
+                const hadError = !!ev.lastError;
+                const content = JSON.stringify(result.payload.events);
+                if (result.files.length && content !== eventsContent) ev.changedAt = Date.now();
+                if (result.files.length) eventsContent = content;
+                Object.assign(ev, {
+                    lastFetch: Date.now(),
+                    generatedAt: Number(result.payload.generatedAt) || 0,
+                    events: result.events,
+                    files: result.files,
+                    unsupported: false,
+                    lastError: result.errors.length ? { at: Date.now(), message: result.errors.join("; ") } : null,
+                });
+                const signature = JSON.stringify([result.payload.events, result.files.length]);
+                if (signature !== eventsSignature || hadError) {
+                    eventsSignature = signature;
+                    if (!result.dirs.length) {
+                        log("warn", `Events geholt (${result.events}), aber kein installierter `
+                            + "Addon-Ordner EventHelperSync gefunden — nichts geschrieben.");
+                    } else if (result.files.length) {
+                        log("ok", `Events: ${result.events} kommende in ${result.files.length} Addon-Ordner `
+                            + "geschrieben — im Spiel nach /reload (Seite Events).");
+                    }
+                }
+                for (const err of result.errors) log("error", `Events nicht geschrieben: ${err}`);
+                return result;
+            } catch (e) {
+                ev.lastFetch = Date.now();
+                if (e && e.status === 404) {
+                    // An older EventHelper without the route: nothing to fix
+                    // on this side, so no log line.
+                    ev.unsupported = true;
+                    ev.lastError = null;
+                    noteConnection(null);
+                    return null;
+                }
+                if (e instanceof UploadError) noteConnection(e);
+                const repeated = ev.lastError && ev.lastError.message === e.message;
+                ev.lastError = { at: Date.now(), message: e.message };
+                if (!repeated || force) log("error", `Events: ${e.message}`);
+                return null;
+            } finally {
+                ev.fetching = false;
+            }
+        })();
+        // Released only after the assignment, as in refreshCouncil().
+        eventsRun = run;
+        run.then(() => {
+            if (eventsRun === run) eventsRun = null;
+            if (eventsAgain) {
+                eventsAgain = false;
+                refreshEvents({ force: true });
             }
         });
         return run;
@@ -776,6 +887,7 @@ function createRunner(options = {}) {
             // kann ihn auch nicht scheitern lassen (refreshCouncil wirft nie).
             refreshCouncil();
             refreshHandouts();
+            refreshEvents();
             return results;
         } catch (e) {
             state.lastError = { at: Date.now(), message: e.message };
@@ -930,6 +1042,8 @@ function createRunner(options = {}) {
         councilTimer = setInterval(() => { refreshCouncil(); refreshMe(); }, COUNCIL_INTERVAL_MS);
         refreshHandouts();
         handoutsTimer = setInterval(() => refreshHandouts(), HANDOUTS_INTERVAL_MS);
+        refreshEvents();
+        eventsTimer = setInterval(() => refreshEvents(), EVENTS_INTERVAL_MS);
     }
 
     function stop() {
@@ -939,6 +1053,8 @@ function createRunner(options = {}) {
         councilTimer = null;
         if (handoutsTimer) clearInterval(handoutsTimer);
         handoutsTimer = null;
+        if (eventsTimer) clearInterval(eventsTimer);
+        eventsTimer = null;
     }
 
     /**
@@ -993,6 +1109,7 @@ function createRunner(options = {}) {
         // The servers follow role changes on Discord at the council's pace.
         councilTimer = setInterval(() => { refreshCouncil(); refreshMe(); }, COUNCIL_INTERVAL_MS);
         handoutsTimer = setInterval(() => refreshHandouts(), HANDOUTS_INTERVAL_MS);
+        eventsTimer = setInterval(() => refreshEvents(), EVENTS_INTERVAL_MS);
         log("info", "Einstellungen neu geladen.");
         // Ein neues Ziel (oder, nur für ältere Server, eine andere
         // Kategorie/Rolle in der Konfiguration): gleich neu holen, nicht erst
@@ -1003,6 +1120,7 @@ function createRunner(options = {}) {
         // A new target: fetch the handouts at once as well.
         const targetChanged = ["baseUrl", "token"].some((k) => (before[k] || "") !== (cfg[k] || ""));
         refreshHandouts({ force: targetChanged });
+        refreshEvents({ force: targetChanged });
         // Another key may be valid for other servers.
         if (targetChanged) {
             // A fetch still running for the old key is dropped, not joined.
@@ -1032,6 +1150,7 @@ function createRunner(options = {}) {
         setExcluded,
         refreshCouncil,
         refreshHandouts,
+        refreshEvents,
         refreshMe,
         reportHandoutsDone,
         get config() { return cfg; },
@@ -1090,4 +1209,5 @@ function describe(r) {
 module.exports = {
     createRunner, describe, whyNothing, LOG_LIMIT, COUNCIL_INTERVAL_MS, COUNCIL_MIN_GAP_MS, GUILD_BANK_RETRY_MS,
     HANDOUTS_INTERVAL_MS, HANDOUTS_MIN_GAP_MS, HANDOUTS_REPORT_RETRY_MS, councilCategoriesLabel, LEVELHELPER_RETRY_MS,
+    EVENTS_INTERVAL_MS, EVENTS_MIN_GAP_MS,
 };

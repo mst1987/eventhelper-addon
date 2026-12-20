@@ -33,3 +33,6 @@ GuildBankHandouts.lua
 GuildBankMail.lua
 GuildBankWithdraw.lua
 GuildBankUI.lua
+EventsData.lua
+Events.lua
+EventsUI.lua

@@ -157,7 +157,7 @@ for _, name in ipairs({
     "SetAllPoints", "SetFrameStrata", "RegisterForClicks", "RegisterForDrag",
     "SetMovable", "EnableMouse", "EnableMouseWheel", "SetClampedToScreen", "StartMoving", "StopMovingOrSizing",
     "SetTexCoord", "SetVertexColor", "SetColorTexture", "SetJustifyH", "SetJustifyV",
-    "SetWordWrap", "SetFontObject", "SetMultiLine", "SetAutoFocus", "SetNumeric", "SetMaxLetters",
+    "SetFontObject", "SetMultiLine", "SetAutoFocus", "SetNumeric", "SetMaxLetters",
     "ClearFocus", "SetFocus", "HighlightText", "SetScrollChild", "SetHighlightTexture", "SetEnabled",
     "Enable", "Disable", "SetScale", "UnregisterEvent", "SetToplevel", "SetBlendMode",
     "SetNormalFontObject", "SetHighlightFontObject", "SetDisabledFontObject",
@@ -242,6 +242,33 @@ function Widget:SetHeight(h) self.__height = h end
 function Widget:GetWidth() return self.__width end
 function Widget:GetHeight() return self.__height end
 function Widget:GetStringWidth() return #(self.__text or "") * 6 end
+-- kept so a guard spec can find single-line strings that would be cut
+function Widget:SetWordWrap(wrap) self.__wordWrap = wrap end
+-- 14 px per line; a wrapping string with a width breaks between words like the
+-- client (6 px per byte, colour codes removed; a word longer than the width
+-- takes as many lines as it needs)
+WoWMock.LINE_HEIGHT = 14
+function Widget:GetStringHeight()
+    local text = (self.__text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    if text == "" then return 0 end
+    local width = self.__width or 0
+    if self.__wordWrap == false or width <= 0 then return WoWMock.LINE_HEIGHT end
+    local lines, used = 1, 0
+    for word in text:gmatch("%S+") do
+        local w = #word * 6
+        if used == 0 then
+            used = w
+        elseif used + 6 + w <= width then
+            used = used + 6 + w
+        else
+            lines, used = lines + 1, w
+        end
+        while used > width do
+            lines, used = lines + 1, used - width
+        end
+    end
+    return lines * WoWMock.LINE_HEIGHT
+end
 function Widget:SetPoint(point, a, b, c, d)
     self.__points[#self.__points + 1] = { point, a, b, c, d }
 end
@@ -845,6 +872,218 @@ else
     function WoWMock.ShowBags(shown)
         for _, f in ipairs(frames) do f.__shown = shown end
     end
+end
+
+-- Calendar ------------------------------------------------------------------------------------
+-- C_Calendar as warcraft.wiki.gg documents it for Retail (reading confirmed on
+-- Forever by Questie/RXPGuides; writing unverified there). Both flavors get it,
+-- the Events page is the same on both. WoWMock.calendar.events["Y-M-D"] holds
+-- the day's entries; every write call is logged in WoWMock.calendar.calls.
+-- WoWMock.realmOffset shifts the realm clock against GetServerTime().
+
+for _, event in ipairs({ "CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_OPEN_EVENT", "CALENDAR_UPDATE_ERROR",
+    "CALENDAR_ACTION_PENDING" }) do
+    KNOWN_EVENTS[event] = true
+end
+Enum.CalendarEventType = Enum.CalendarEventType or { Raid = 0, Dungeon = 1, PvP = 2, Meeting = 3, Other = 4 }
+
+WoWMock.realmOffset = 0
+WoWMock.calendar = { events = {}, calls = {}, canAdd = true, canEditGuild = true, openAsync = false }
+
+function GetServerTime() return WoWMock.now end
+function IsInGuild() return WoWMock.guild ~= nil end
+function CanEditGuildEvent() return WoWMock.calendar.canEditGuild end
+
+C_DateAndTime = {}
+function C_DateAndTime.GetCurrentCalendarTime()
+    local t = os.date("*t", WoWMock.now + WoWMock.realmOffset)
+    return { year = t.year, month = t.month, monthDay = t.day, weekday = t.wday, hour = t.hour, minute = t.min }
+end
+
+local function calLog(name, ...)
+    local entry = { name = name, args = { ... } }
+    table.insert(WoWMock.calendar.calls, entry)
+end
+
+local function calMonth()
+    local cal = WoWMock.calendar
+    if not cal.month then
+        local now = C_DateAndTime.GetCurrentCalendarTime()
+        cal.month, cal.year = now.month, now.year
+    end
+    return cal.month, cal.year
+end
+
+local function calShift(offset)
+    local month, year = calMonth()
+    month = month + offset
+    while month > 12 do month, year = month - 12, year + 1 end
+    while month < 1 do month, year = month + 12, year - 1 end
+    return month, year
+end
+
+local function calDay(offset, day)
+    local month, year = calShift(offset)
+    local key = ("%d-%d-%d"):format(year, month, day)
+    WoWMock.calendar.events[key] = WoWMock.calendar.events[key] or {}
+    return WoWMock.calendar.events[key], year, month
+end
+
+--- Puts an entry into the mock calendar.
+function WoWMock.AddCalendarEvent(year, month, day, entry)
+    local key = ("%d-%d-%d"):format(year, month, day)
+    WoWMock.calendar.events[key] = WoWMock.calendar.events[key] or {}
+    entry.calendarType = entry.calendarType or "GUILD_EVENT"
+    table.insert(WoWMock.calendar.events[key], entry)
+    return entry
+end
+
+--- All entries as a flat list { year, month, day, entry }.
+function WoWMock.CalendarEntries()
+    local out = {}
+    for key, list in pairs(WoWMock.calendar.events) do
+        local y, m, d = key:match("(%d+)-(%d+)-(%d+)")
+        for _, entry in ipairs(list) do
+            out[#out + 1] = { year = tonumber(y), month = tonumber(m), day = tonumber(d), entry = entry }
+        end
+    end
+    return out
+end
+
+--- The names of the logged calls, in order.
+function WoWMock.CalendarCallNames()
+    local names = {}
+    for _, call in ipairs(WoWMock.calendar.calls) do names[#names + 1] = call.name end
+    return names
+end
+
+C_Calendar = {}
+function C_Calendar.OpenCalendar()
+    calLog("OpenCalendar")
+    WoWMock.Fire("CALENDAR_UPDATE_EVENT_LIST")
+end
+function C_Calendar.GetMonthInfo(offset)
+    local month, year = calShift(offset or 0)
+    return { month = month, year = year, numDays = 31, firstWeekday = 1 }
+end
+function C_Calendar.SetAbsMonth(month, year)
+    calLog("SetAbsMonth", month, year)
+    WoWMock.calendar.month, WoWMock.calendar.year = month, year
+end
+function C_Calendar.GetNumDayEvents(offset, day)
+    local list = calDay(offset, day)
+    return #list
+end
+function C_Calendar.GetDayEvent(offset, day, index)
+    local list, year, month = calDay(offset, day)
+    local e = list[index]
+    if not e then return nil end
+    return {
+        title = e.title, calendarType = e.calendarType, sequenceType = e.sequenceType or "",
+        iconTexture = e.icon, eventType = e.eventType or 0,
+        startTime = { year = year, month = month, monthDay = day, hour = e.hour, minute = e.minute },
+    }
+end
+function C_Calendar.CanAddEvent() return WoWMock.calendar.canAdd end
+function C_Calendar.CreateGuildSignUpEvent()
+    calLog("CreateGuildSignUpEvent")
+    WoWMock.calendar.draft = { calendarType = "GUILD_EVENT" }
+    WoWMock.calendar.open = nil
+end
+local function target()
+    return WoWMock.calendar.draft or WoWMock.calendar.open
+end
+function C_Calendar.EventSetTitle(title) calLog("EventSetTitle", title); target().title = title end
+function C_Calendar.EventSetDescription(text) calLog("EventSetDescription", text); target().description = text end
+function C_Calendar.EventSetDate(month, day, year)
+    calLog("EventSetDate", month, day, year)
+    local t = target()
+    t.month, t.day, t.year = month, day, year
+end
+function C_Calendar.EventSetTime(hour, minute)
+    calLog("EventSetTime", hour, minute)
+    local t = target()
+    t.hour, t.minute = hour, minute
+end
+function C_Calendar.EventSetType(kind) calLog("EventSetType", kind); target().eventType = kind end
+function C_Calendar.EventSetTextureID(index) calLog("EventSetTextureID", index); target().textureIndex = index end
+WoWMock.calendar.textures = {
+    { title = "Karazhan", iconTexture = "Interface\\LFGFrame\\LFGIcon-Karazhan" },
+    { title = "Gruul's Lair", iconTexture = "Interface\\LFGFrame\\LFGIcon-GruulsLair" },
+}
+function C_Calendar.EventGetTextures() return WoWMock.calendar.textures end
+function C_Calendar.AddEvent()
+    calLog("AddEvent")
+    local d = WoWMock.calendar.draft
+    WoWMock.calendar.draft = nil
+    WoWMock.AddCalendarEvent(d.year, d.month, d.day, d)
+    WoWMock.Fire("CALENDAR_UPDATE_EVENT_LIST")
+end
+function C_Calendar.OpenEvent(offset, day, index)
+    calLog("OpenEvent", offset, day, index)
+    local list, year, month = calDay(offset, day)
+    WoWMock.calendar.open = list[index]
+    WoWMock.calendar.openWhere = { list = list, index = index, year = year, month = month, day = day }
+    WoWMock.calendar.draft = nil
+    if WoWMock.calendar.openAsync then
+        WoWMock.calendar.openArrived = false
+    else
+        WoWMock.calendar.previous = { event = list[index], where = WoWMock.calendar.openWhere }
+        WoWMock.Fire("CALENDAR_OPEN_EVENT", "GUILD")
+    end
+end
+-- Until the answer arrives (openAsync) the client still holds the event that
+-- was open before (reviewer's assumption, unverified on Forever): IsEventOpen
+-- and GetEventInfo report that one, not nothing.
+local function shownEvent()
+    local cal = WoWMock.calendar
+    if cal.openAsync and not cal.openArrived then
+        local prev = cal.previous
+        return prev and prev.event, prev and prev.where
+    end
+    return cal.open, cal.openWhere
+end
+function C_Calendar.IsEventOpen()
+    return (shownEvent()) ~= nil
+end
+function C_Calendar.GetEventInfo()
+    local e, where = shownEvent()
+    if not e then return nil end
+    return { title = e.title, description = e.description or "", calendarType = e.calendarType,
+        time = { hour = e.hour, minute = e.minute, year = where and where.year, month = where and where.month,
+            monthDay = where and where.day } }
+end
+--- Lets the pending OpenEvent arrive (openAsync).
+function WoWMock.ArriveOpenEvent()
+    local cal = WoWMock.calendar
+    cal.openArrived = true
+    if cal.open then cal.previous = { event = cal.open, where = cal.openWhere } end
+    WoWMock.Fire("CALENDAR_OPEN_EVENT", "GUILD")
+end
+function C_Calendar.UpdateEvent()
+    calLog("UpdateEvent")
+    local e, where = WoWMock.calendar.open, WoWMock.calendar.openWhere
+    if e and where and (e.year ~= where.year or e.month ~= where.month or e.day ~= where.day) and e.year then
+        table.remove(where.list, where.index)
+        WoWMock.AddCalendarEvent(e.year, e.month, e.day, e)
+    end
+    WoWMock.Fire("CALENDAR_UPDATE_EVENT_LIST")
+end
+function C_Calendar.CloseEvent()
+    calLog("CloseEvent")
+    WoWMock.calendar.open, WoWMock.calendar.draft, WoWMock.calendar.openWhere = nil, nil, nil
+end
+function C_Calendar.ContextMenuSelectEvent(offset, day, index)
+    calLog("ContextMenuSelectEvent", offset, day, index)
+    local list = calDay(offset, day)
+    WoWMock.calendar.selected = { list = list, index = index }
+end
+function C_Calendar.ContextMenuEventRemove()
+    calLog("ContextMenuEventRemove")
+    local sel = WoWMock.calendar.selected
+    if sel then table.remove(sel.list, sel.index) end
+    WoWMock.calendar.selected = nil
+    WoWMock.Fire("CALENDAR_UPDATE_EVENT_LIST")
 end
 
 -- Assertions ----------------------------------------------------------------------------------

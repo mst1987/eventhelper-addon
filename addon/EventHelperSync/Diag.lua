@@ -55,6 +55,27 @@ local function diagRclc()
         end
     end
 
+    -- Every stored faction/realm area with its entry count: on WoW Forever the
+    -- key RCLootcouncil uses depends on the AceDB version loaded first, so the
+    -- loot can sit in a different area than the one RCLootcouncil shows.
+    local rawAll = _G.RCLootCouncilLootDB
+    if db and type(rawAll) == "table" and type(rawAll.factionrealm) == "table" then
+        for key, bucket in pairs(rawAll.factionrealm) do
+            local n = 0
+            if type(bucket) == "table" then
+                for _, liste in pairs(bucket) do n = n + count(liste) end
+            end
+            EHS:Print("    Bereich:        |cffffffff" .. tostring(key) .. "|r  " .. n
+                .. (bucket == db and ok("  <- RCLootcouncil") or ""))
+        end
+    end
+    if db and EHS.RclcHistory then
+        local good, merged = pcall(EHS.RclcHistory, EHS)
+        if good and type(merged) == "table" and merged ~= db then
+            db, quelle = merged, "GetHistoryDB() + weitere Bereiche"
+        end
+    end
+
     if not db then
         local raw = _G.RCLootCouncilLootDB
         EHS:Print("  RCLootCouncilLootDB: " .. (type(raw) == "table" and ok("da") or bad("fehlt")))
@@ -69,6 +90,11 @@ local function diagRclc()
                     .. (realKey == key and ok("  <- passt") or warn("  <- passt nicht")))
             end
             db, quelle = raw.factionrealm[key], "rohe SavedVariable"
+            -- What the upload actually reads (all areas of the faction on Forever).
+            local good, merged = pcall(EHS.RclcHistory, EHS)
+            if good and type(merged) == "table" and merged ~= db then
+                db, quelle = merged, "rohe SavedVariable, alle Bereiche"
+            end
         end
     end
 

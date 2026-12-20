@@ -72,22 +72,85 @@ local function rclcTimestamp(entry)
     })
 end
 
+--- Does the client use region-wide character names (WoW Forever)?
+-- Then the realm part of an AceDB key carries no meaning, and the same
+-- character's history can sit under several keys (see rclcHistory).
+local function regionalNames()
+    local ok, on = pcall(function()
+        return type(RegionalUniqueNamesEnabled) == "function" and RegionalUniqueNamesEnabled()
+    end)
+    return ok and on == true
+end
+
+--- Merge several history tables (player -> entries) into one, each RCLC id once.
+local function mergeHistories(tables)
+    local merged, seen = {}, {}
+    for _, history in ipairs(tables) do
+        for player, entries in pairs(history) do
+            if type(entries) == "table" then
+                for _, entry in pairs(entries) do
+                    if type(entry) == "table" then
+                        local id = entry.id ~= nil and tostring(entry.id) or nil
+                        if not id or not seen[id] then
+                            if id then seen[id] = true end
+                            merged[player] = merged[player] or {}
+                            table.insert(merged[player], entry)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return merged
+end
+
 --- RCLootcouncils Historie, über die Addon-API wenn möglich.
 -- Die API liefert die bereits auf Fraktion+Realm eingegrenzte Tabelle; der
 -- Rückfall auf die rohe SavedVariable muss diesen Schlüssel selbst bilden.
+--
+-- WoW Forever: welchen Schlüssel RCLootcouncil nimmt, hängt davon ab, welche
+-- AceDB-Version beim Laden gerade gilt. Neuere (v39+) bilden mit regionalen
+-- Namen "Alliance - PvE", ältere (RCLCs eigene v33) "Alliance - " aus dem
+-- leeren GetRealmName(). Je nach geladenen Addons zeigt RCLootcouncil so auf
+-- einen leeren Bereich, während der Loot im anderen liegt. Mit regionalen Namen
+-- werden deshalb alle Bereiche der eigenen Fraktion zusammengeführt (je id
+-- einmal); auf Clients mit echten Realms (TBC) bleibt es beim eigenen Realm.
 local function rclcHistory()
+    local api
     local lib = LibStub and LibStub("AceAddon-3.0", true)
     local rclc = lib and lib:GetAddon("RCLootCouncil", true)
     if rclc and rclc.GetHistoryDB then
         local ok, db = pcall(rclc.GetHistoryDB, rclc)
-        if ok and type(db) == "table" then return db end
+        if ok and type(db) == "table" then api = db end
     end
 
     local raw = _G.RCLootCouncilLootDB
-    if type(raw) ~= "table" or type(raw.factionrealm) ~= "table" then return nil end
-    local faction = UnitFactionGroup("player")
-    local key = (faction or "") .. " - " .. (GetRealmName() or "")
-    return raw.factionrealm[key]
+    local buckets = type(raw) == "table" and type(raw.factionrealm) == "table" and raw.factionrealm or nil
+    if not buckets then return api end
+
+    local faction = UnitFactionGroup("player") or ""
+    if not regionalNames() then
+        if api then return api end
+        return buckets[faction .. " - " .. (GetRealmName() or "")]
+    end
+
+    local prefix = faction .. " - "
+    local keys = {}
+    for key, bucket in pairs(buckets) do
+        if type(key) == "string" and key:sub(1, #prefix) == prefix and type(bucket) == "table" and bucket ~= api then
+            keys[#keys + 1] = key
+        end
+    end
+    if #keys == 0 then return api end
+    table.sort(keys)
+    local tables = { api }
+    for _, key in ipairs(keys) do tables[#tables + 1] = buckets[key] end
+    return mergeHistories(tables)
+end
+
+--- Für /ehs diag: dieselbe Historie, die Upload und Council lesen.
+function EHS:RclcHistory()
+    return rclcHistory()
 end
 
 --- Welche Quellen gerade überhaupt verfügbar sind (für die Statusausgabe).

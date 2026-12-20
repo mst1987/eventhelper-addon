@@ -5,7 +5,7 @@
 ## Version: 1.20.2
 ## IconTexture: Interface\AddOns\EventHelperSync\media\logo
 ## SavedVariables: EventHelperSyncDB
-## OptionalDeps: RCLootCouncil, RCLootCouncil_Classic, Gargul
+## OptionalDeps: Gargul
 ## X-Website: https://github.com/mst1987/eventhelper-addon
 
 Core.lua

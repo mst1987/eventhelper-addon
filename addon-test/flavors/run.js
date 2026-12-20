@@ -329,6 +329,22 @@ function checkMedia() {
     return 0;
 }
 
+// RCLootCouncil must load in its own place. Named as a dependency it loads
+// before Questie, Nova, PallyPower & co. and so before their newer AceDB: on
+// WoW Forever it then keys its loot history "Alliance - " instead of
+// "Alliance - PvE" and shows (and hands us) an empty history.
+function checkLoadOrder() {
+    const deps = tocText().split(/\r?\n/)
+        .filter((l) => /^##\s*(OptionalDeps|Dependencies|RequiredDeps|Dep\w*)\s*:/i.test(l));
+    const bad = deps.filter((l) => /RCLootCouncil/i.test(l));
+    if (bad.length) {
+        console.log(`FAIL load order: the .toc pulls RCLootCouncil forward\n  ${bad.join("\n  ")}\n`);
+        return 1;
+    }
+    console.log("ok   load order (RCLootCouncil not named as a dependency)");
+    return 0;
+}
+
 function main() {
     const only = process.argv[2];
     const fixtures = {
@@ -350,7 +366,7 @@ function main() {
     };
     const specDir = path.join(__dirname, "spec");
     const specs = fs.readdirSync(specDir).filter((f) => f.endsWith(".lua") && (!only || f.includes(only))).sort();
-    let failed = only ? 0 : checkLatin1() + checkMedia();
+    let failed = only ? 0 : checkLatin1() + checkMedia() + checkLoadOrder();
     let runs = 0;
     for (const spec of specs) {
         for (const flavor of FLAVORS) {

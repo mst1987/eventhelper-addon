@@ -325,10 +325,10 @@ function Events.Rights()
         inGuild = okInfo and name ~= nil
     end
     if not inGuild then return false, "noguild" end
-    if type(_G.CanEditGuildEvent) == "function" then
-        local ok, can = pcall(_G.CanEditGuildEvent)
-        if ok and not can then return false, "norights" end
-    end
+    -- CanEditGuildEvent() is no rights check here: on WoW Forever it answers
+    -- false even for the guild leader (live 20.12.2026: IsGuildLeader true,
+    -- CanAddEvent true, CanEditGuildEvent false). A rank without the right
+    -- learns it from the server instead (CALENDAR_UPDATE_ERROR is printed).
     local okAdd, canAdd = call(C.CanAddEvent)
     if okAdd and canAdd == false then return false, "norights" end
     return true

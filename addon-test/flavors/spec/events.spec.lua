@@ -373,7 +373,14 @@ EHS.db.calendarEvents["eh-98"] = nil
 
 -- No rights -----------------------------------------------------------------------------------
 
+-- Forever answers CanEditGuildEvent() = false even for the guild leader: no lock from it
 WoWMock.calendar.canEditGuild = false
+refresh()
+expectEqual(win.rights:IsShown() and win.rights:GetText() or "", "", "CanEditGuildEvent false locks nothing")
+expect(select(1, Events.Rights()), "rights with CanAddEvent true despite CanEditGuildEvent false")
+WoWMock.calendar.canEditGuild = true
+
+WoWMock.calendar.canAdd = false
 refresh()
 expectEqual(win.rights:GetText(), "keine Kalenderrechte", "rights hint")
 local locked = rowOf(FOREVER and "rh-77" or "eh-6")
@@ -396,7 +403,7 @@ WoWMock.Run(anyButton.button, "OnEnter")
 expect(WoWMock.TooltipText(GameTooltip):find("Keine Kalenderrechte", 1, true), "locked button tooltip")
 WoWMock.Run(anyButton, "OnEnter")
 expect(WoWMock.TooltipText(GameTooltip):find("keine Kalenderrechte", 1, true), "row tooltip names the reason")
-WoWMock.calendar.canEditGuild = true
+WoWMock.calendar.canAdd = true
 
 WoWMock.guild = nil
 refresh()

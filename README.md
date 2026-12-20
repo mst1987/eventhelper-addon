@@ -825,7 +825,7 @@ Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Real
 {
   "format": "eventhelper-events", "version": 1,
   "generatedAt": 1791236400,           // Unix-Sekunden (der Server schickt ISO)
-  "syncVersion": "1.19.2",
+  "syncVersion": "1.20.0",
   "events": [{
     "id": "eh-123",                    // "eh-<id>" oder "rh-<id>" (Raid-Helper), wird zur Kennung [EH eh-123]
     "title": "Karazhan Mittwoch",

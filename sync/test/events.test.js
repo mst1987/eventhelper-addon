@@ -7,8 +7,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const {
-    syncEvents, fetchEvents, validateEvents, normalizeEvent, normalizeEvents, buildEventsFile, toUnix,
-    EventsError, EVENTS_FILE,
+    syncEvents, fetchEvents, validateEvents, normalizeEvent, normalizeEvents, normalizeInvites, buildEventsFile, toUnix,
+    EventsError, EVENTS_FILE, MAX_INVITES,
 } = require("../lib/events");
 const { parseSavedVariables } = require("../lib/luaParser");
 
@@ -80,9 +80,14 @@ describe("validateEvents", () => {
         expect(validateEvents(p)).toBe(p);
     });
 
+    it("nimmt Version 2 (mit Setup-Einladungen) an", () => {
+        const p = payload({ version: 2 });
+        expect(validateEvents(p)).toBe(p);
+    });
+
     it("lehnt eine höhere Version mit klarer Meldung ab", () => {
-        expect(() => validateEvents(payload({ version: 2 })))
-            .toThrow(/Version 2, dieses Sync-Tool kennt nur Version 1.*aktualisieren/);
+        expect(() => validateEvents(payload({ version: 3 })))
+            .toThrow(/Version 3, dieses Sync-Tool kennt nur Version 2.*aktualisieren/);
     });
 
     it("lehnt ein anderes Format, kaputte Versionen und fehlende Events ab", () => {
@@ -137,7 +142,71 @@ describe("normalizeEvent", () => {
     });
 });
 
+describe("normalizeInvites", () => {
+    it("übernimmt Gruppe und Chars in Setup-Reihenfolge", () => {
+        const inv = normalizeInvites({
+            group: "Raid 1",
+            chars: [{ name: "Devi Res", class: "MAGE" }, { name: "Brôn Ásgeir", class: "warrior" }, { name: "Ohne", class: "" }],
+        });
+        expect(inv).toEqual({
+            group: "Raid 1",
+            chars: [
+                { name: "Devi Res", class: "MAGE" },
+                { name: "Brôn Ásgeir", class: "WARRIOR" },
+                { name: "Ohne", class: "" },
+            ],
+        });
+    });
+
+    it("säubert Namen und verwirft Doppelte, Leere und Nicht-Latin-1", () => {
+        const inv = normalizeInvites({
+            group: "Raid | 2 🔥",
+            chars: [
+                { name: "  Devi   Res ", class: "MAGE" },
+                { name: "devi res", class: "MAGE" },
+                { name: "Ka|cffRot", class: "ROGUE" },
+                { name: "Zeile\nUmbruch", class: "PRIEST" },
+                { name: "Пётр Иванов", class: "PRIEST" },
+                { name: "", class: "PRIEST" },
+                { name: 7, class: "PRIEST" },
+                null,
+                { name: "Klasse Kaputt", class: "MA-GE 1" },
+            ],
+        });
+        expect(inv.group).toBe("Raid 2");
+        expect(inv.chars).toEqual([
+            { name: "Devi Res", class: "MAGE" },
+            { name: "Ka cffRot", class: "ROGUE" },
+            { name: "Zeile Umbruch", class: "PRIEST" },
+            { name: "Klasse Kaputt", class: "" },
+        ]);
+    });
+
+    it("gibt null ohne brauchbare Chars und kappt bei MAX_INVITES", () => {
+        expect(normalizeInvites(undefined)).toBeNull();
+        expect(normalizeInvites({ group: "Raid 1" })).toBeNull();
+        expect(normalizeInvites({ group: "", chars: [] })).toBeNull();
+        expect(normalizeInvites({ chars: [{ name: "" }] })).toBeNull();
+        const many = Array.from({ length: MAX_INVITES + 5 }, (_, i) => ({ name: `Char ${i}`, class: "MAGE" }));
+        const inv = normalizeInvites({ chars: many });
+        expect(inv.chars).toHaveLength(MAX_INVITES);
+        expect(inv.group).toBe("");
+    });
+
+    it("hängt am Event nur, wenn der Server sie schickt", () => {
+        expect(normalizeEvent(event()).invites).toBeNull();
+        const e = normalizeEvent(event({ invites: { group: "", chars: [{ name: "Devi Res", class: "MAGE" }] } }));
+        expect(e.invites).toEqual({ group: "", chars: [{ name: "Devi Res", class: "MAGE" }] });
+    });
+});
+
 describe("normalizeEvents", () => {
+    it("schreibt Version 2 nur, wenn ein Event Einladungen trägt", () => {
+        expect(normalizeEvents(payload({ version: 2 })).version).toBe(1);
+        const events = [event({ invites: { group: "Raid 1", chars: [{ name: "Devi Res", class: "MAGE" }] } })];
+        expect(normalizeEvents(payload({ version: 2, events })).version).toBe(2);
+    });
+
     it("sortiert nach Startzeit und setzt generatedAt in Sekunden", () => {
         const data = normalizeEvents(payload(), { syncVersion: "9.9.9" });
         expect(data.events.map((e) => e.id)).toEqual(["rh-123", "rh-200", "rh-300"]);
@@ -152,12 +221,12 @@ describe("normalizeEvents", () => {
 });
 
 describe("fetchEvents", () => {
-    it("fragt per GET mit Bearer-Token", async () => {
+    it("fragt per GET mit Bearer-Token nach Version 2", async () => {
         mockFetch(200, { data: payload() });
         const data = await fetchEvents(CONFIG);
         expect(data.format).toBe("eventhelper-events");
         const [url, init] = global.fetch.mock.calls[0];
-        expect(url).toBe("https://example.test:3005/api/ingest/events");
+        expect(url).toBe("https://example.test:3005/api/ingest/events?v=2");
         expect(init.method).toBe("GET");
         expect(init.headers.Authorization).toBe("Bearer ehl_secret");
     });
@@ -194,6 +263,21 @@ describe("buildEventsFile", () => {
         expect(cancelled.endTime).toBeUndefined();
         expect(cancelled.signups).toBeUndefined();
         expect(cancelled.leader).toBe("");
+        expect(back.events[0].invites).toBeUndefined();
+    });
+
+    it("schreibt Einladungen Lua-sicher und liest sie unverändert zurück", () => {
+        const invites = {
+            group: "Raid 1",
+            chars: [{ name: "Devi \"Res\"", class: "MAGE" }, { name: "Back\\Slash", class: "" }, { name: "Brôn Ásgeir", class: "WARRIOR" }],
+        };
+        const data = normalizeEvents(payload({ version: 2, events: [event({ invites })] }), { syncVersion: "9.9.9" });
+        const text = buildEventsFile(data, { syncVersion: "9.9.9", now: new Date("2026-12-20T17:45:00Z") });
+        expect(text).toContain('"Devi \\"Res\\""');
+        expect(text).toContain('"Back\\\\Slash"');
+        const back = readBack(text);
+        expect(back.version).toBe(2);
+        expect(back.events[0].invites).toEqual(invites);
     });
 });
 
@@ -230,8 +314,8 @@ describe("syncEvents", () => {
     });
 
     it("schreibt nichts, wenn der Server eine neuere Version liefert", async () => {
-        mockFetch(200, { data: payload({ version: 2 }) });
-        await expect(syncEvents(CONFIG, { roots: [wow] })).rejects.toThrow(/Version 2/);
+        mockFetch(200, { data: payload({ version: 3 }) });
+        await expect(syncEvents(CONFIG, { roots: [wow] })).rejects.toThrow(/Version 3/);
         expect(fs.readdirSync(path.join(wow, "_anniversary_", "Interface", "AddOns", "EventHelperSync"))).toEqual([]);
     });
 });

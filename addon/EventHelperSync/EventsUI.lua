@@ -81,6 +81,7 @@ local STATE = {
     dropped = { "entfällt", RED, "Im Kalender löschen" },
     opening = { "wird geöffnet", GREY },
     foreign = { "fremder Eintrag", GREY },
+    inviting = { "lädt ein", GREY },
 }
 Events.STATE_TEXT = STATE
 
@@ -107,6 +108,7 @@ end
 function Events.ButtonLabel(row)
     if row.ready == "update" then return "Jetzt aktualisieren" end
     if row.ready == "delete" then return "Jetzt löschen" end
+    if Events.CanInvite(row) then return "Setup einladen" end
     local def = STATE[row.state]
     return def and def[3] or nil
 end
@@ -142,6 +144,11 @@ local function showRowTooltip(owner)
         if type(ev.leader) == "string" and ev.leader ~= "" then addPair("Leitung", ev.leader) end
         if tonumber(ev.signups) then addPair("Anmeldungen", tostring(math.floor(ev.signups))) end
         if type(ev.server) == "string" and ev.server ~= "" then addPair("Server", ev.server) end
+        local invites = Events.InviteList(ev)
+        if #invites > 0 then
+            local group = type(ev.invites.group) == "string" and ev.invites.group or ""
+            addPair("Setup", #invites .. " Chars" .. (group ~= "" and (" (" .. group .. ")") or ""))
+        end
     end
     if row.oldClock then
         local old = ("%d.%d. %s"):format(row.oldClock.day, row.oldClock.month, clockTime(row.oldClock))
@@ -160,8 +167,16 @@ local function showRowTooltip(owner)
     elseif row.state == "foreign" then
         GameTooltip:AddLine("Der Kalender-Eintrag trägt keine EventHelper-Kennung und bleibt unangetastet.",
             0.6, 0.6, 0.6, true)
+    elseif row.state == "inviting" then
+        GameTooltip:AddLine("Lädt die Setup-Chars nacheinander in den Kalender-Termin ein.", 0.6, 0.6, 0.6, true)
+    elseif Events.CanInvite(row) then
+        GameTooltip:AddLine("Setup einladen lädt die Setup-Chars in den Kalender-Termin ein, die noch fehlen.",
+            1, 1, 1, true)
     elseif row.state == "missing" then
         GameTooltip:AddLine("Legt ein Gilden-Event mit Anmeldung an. Die ganze Gilde sieht es.", 1, 1, 1, true)
+        if #Events.InviteList(ev) > 0 then
+            GameTooltip:AddLine("Die Setup-Chars werden gleich mit eingeladen.", 1, 1, 1, true)
+        end
         if row.refused then
             GameTooltip:AddLine("Der Kalender-Eintrag gleichen Namens trägt keine EventHelper-Kennung und bleibt unangetastet.",
                 0.6, 0.6, 0.6, true)
@@ -231,7 +246,7 @@ local function buildRow(parent, index)
         local ok, done, why = pcall(Events.Click, data)
         if not ok then
             EHS:Debug("Kalender: Klick fehlgeschlagen:", tostring(done))
-        elseif not done and why ~= "opening" and why ~= "foreign" then
+        elseif not done and why ~= "opening" and why ~= "foreign" and why ~= "inviting" then
             EHS:Debug("Kalender: nicht ausgeführt:", tostring(why))
         end
         EHS:RefreshEventsUI()

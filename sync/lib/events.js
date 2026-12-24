@@ -9,9 +9,12 @@
  *       (same way as CouncilData.lua, lib/council.js); in game after the next
  *       /reload.
  *
- * The format `eventhelper-events` version 1 is shared with the server
- * (pulsebot, GET /api/ingest/events). A higher version is refused instead of
- * half written, like the council data. An EventHelper without the route
+ * The format `eventhelper-events` (versions 1 and 2) is shared with the
+ * server (pulsebot, GET /api/ingest/events). Version 2 only adds the optional
+ * field `invites` per event: the setup chars the raid leader puts into the
+ * calendar event ({ group, chars: [{ name, class }] }; only in the leader's
+ * own list). A higher version is refused instead of half written, like the
+ * council data. An EventHelper without the route
  * answers 404: the runner skips that quietly (an older server, nothing to fix
  * on this side).
  *
@@ -23,7 +26,11 @@ const { getJson, UploadError, SYNC_VERSION } = require("./uploader");
 const { toLua, writeToAddonDirs, cleanGameText, toLatin1 } = require("./council");
 
 const EVENTS_FORMAT = "eventhelper-events";
-const EVENTS_VERSION = 1;
+// The highest version this tool reads. The file says 2 only when an event
+// carries invites, so an older addon (reads only 1) still shows the events.
+const EVENTS_VERSION = 2;
+// Retail allows 100 invites per calendar event; more is never passed on.
+const MAX_INVITES = 100;
 const EVENTS_FILE = "EventsData.lua";
 // The global the addon reads (Events.lua).
 const EVENTS_GLOBAL = "EventHelperSync_Events";
@@ -90,6 +97,40 @@ function gameText(value) {
 }
 
 /**
+ * A character name for the calendar invite: "|" and control characters out,
+ * spaces collapsed. Null when a character is beyond Latin-1 (it would come out
+ * as "?" and never match in the game) or nothing is left.
+ */
+function inviteName(value) {
+    if (typeof value !== "string") return null;
+    // eslint-disable-next-line no-control-regex
+    const text = value.normalize("NFC").replace(/[|\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+    if (!text || [...text].some((ch) => ch.codePointAt(0) > 0xff)) return null;
+    return text;
+}
+
+/**
+ * The setup chars of an event (format version 2), or null when there are
+ * none: group as plain text, chars in setup order with an upper-case class
+ * token (or ""), no doubles, at most MAX_INVITES.
+ */
+function normalizeInvites(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.chars)) return null;
+    const seen = new Set();
+    const chars = [];
+    for (const entry of raw.chars) {
+        const name = inviteName(entry && entry.name);
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        const cls = typeof entry.class === "string" ? entry.class.trim().toUpperCase() : "";
+        chars.push({ name, class: /^[A-Z]+$/.test(cls) ? cls : "" });
+        if (chars.length >= MAX_INVITES) break;
+    }
+    if (!chars.length) return null;
+    return { group: gameText(raw.group), chars };
+}
+
+/**
  * One event as the addon reads it, or null when it has no id or no start
  * time (nothing the calendar could take).
  */
@@ -119,6 +160,8 @@ function normalizeEvent(raw) {
         server: gameText(raw.server),
         gameVersion: typeof raw.gameVersion === "string" ? raw.gameVersion.trim().toLowerCase() : "",
         url: typeof raw.url === "string" ? toLatin1(raw.url.trim()) : "",
+        // null is left out by toLua: only the raid leader's events carry it.
+        invites: normalizeInvites(raw.invites),
     };
 }
 
@@ -131,17 +174,21 @@ function normalizeEvents(payload, { syncVersion = SYNC_VERSION, now = new Date()
     events.sort((a, b) => a.startTime - b.startTime || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return {
         format: EVENTS_FORMAT,
-        version: EVENTS_VERSION,
+        version: events.some((e) => e.invites) ? 2 : 1,
         generatedAt: toUnix(payload.generatedAt) || Math.floor(now.getTime() / 1000),
         syncVersion,
         events,
     };
 }
 
-/** The payload from the server (not yet checked). */
+/**
+ * The payload from the server (not yet checked). Version 2 (with `invites`)
+ * comes only on request (`?v=2`); without it, and from an older server that
+ * ignores the query, the answer stays version 1.
+ */
 async function fetchEvents(config) {
     try {
-        return await getJson(config, EVENTS_PATH);
+        return await getJson(config, `${EVENTS_PATH}?v=${EVENTS_VERSION}`);
     } catch (e) {
         // An EventHelper without this route answers 404: not a connection
         // problem, a server that is too old.
@@ -176,6 +223,6 @@ async function syncEvents(config, { now = new Date(), roots } = {}) {
 }
 
 module.exports = {
-    syncEvents, fetchEvents, validateEvents, normalizeEvent, normalizeEvents, buildEventsFile, toUnix,
-    EventsError, EVENTS_FORMAT, EVENTS_VERSION, EVENTS_FILE, EVENTS_GLOBAL, EVENTS_PATH,
+    syncEvents, fetchEvents, validateEvents, normalizeEvent, normalizeEvents, normalizeInvites, buildEventsFile,
+    toUnix, EventsError, EVENTS_FORMAT, EVENTS_VERSION, MAX_INVITES, EVENTS_FILE, EVENTS_GLOBAL, EVENTS_PATH,
 };

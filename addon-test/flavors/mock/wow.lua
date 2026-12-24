@@ -882,13 +882,15 @@ end
 -- WoWMock.realmOffset shifts the realm clock against GetServerTime().
 
 for _, event in ipairs({ "CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_OPEN_EVENT", "CALENDAR_UPDATE_ERROR",
-    "CALENDAR_ACTION_PENDING" }) do
+    "CALENDAR_ACTION_PENDING", "CALENDAR_UPDATE_INVITE_LIST", "CALENDAR_UPDATE_ERROR_WITH_PLAYER_NAME",
+    "CALENDAR_UPDATE_ERROR_WITH_COUNT" }) do
     KNOWN_EVENTS[event] = true
 end
 Enum.CalendarEventType = Enum.CalendarEventType or { Raid = 0, Dungeon = 1, PvP = 2, Meeting = 3, Other = 4 }
 
 WoWMock.realmOffset = 0
-WoWMock.calendar = { events = {}, calls = {}, canAdd = true, canEditGuild = true, openAsync = false }
+WoWMock.calendar = { events = {}, calls = {}, canAdd = true, canEditGuild = true, openAsync = false,
+    failInvite = {}, pending = false, namesReady = true }
 
 function GetServerTime() return WoWMock.now end
 function IsInGuild() return WoWMock.guild ~= nil end
@@ -1073,6 +1075,40 @@ function C_Calendar.CloseEvent()
     calLog("CloseEvent")
     WoWMock.calendar.open, WoWMock.calendar.draft, WoWMock.calendar.openWhere = nil, nil, nil
 end
+-- Invites (wow-ui-source, forever + classic_anniversary: EventInvite without
+-- restrictions, GetNumInvites/EventGetInvite on the open event or the draft).
+-- An entry's invites = { { name = "..." }, ... }; WoWMock.calendar.failInvite[name]
+-- answers with CALENDAR_UPDATE_ERROR_WITH_PLAYER_NAME, .pending is
+-- IsActionPending, .namesReady is AreNamesReady.
+local function inviteList()
+    local t = target()
+    if not t then return nil end
+    t.invites = t.invites or {}
+    return t.invites
+end
+function C_Calendar.EventInvite(name)
+    calLog("EventInvite", name)
+    local fail = WoWMock.calendar.failInvite[name]
+    if fail then
+        WoWMock.Fire("CALENDAR_UPDATE_ERROR_WITH_PLAYER_NAME", fail, name)
+        return
+    end
+    local list = inviteList()
+    if list then list[#list + 1] = { name = name } end
+end
+function C_Calendar.GetNumInvites()
+    local list = inviteList()
+    return list and #list or 0
+end
+function C_Calendar.EventGetInvite(index)
+    local list = inviteList()
+    local entry = list and list[index]
+    if not entry then return nil end
+    return { name = entry.name, level = 70, className = "", classFilename = entry.class or "" }
+end
+function C_Calendar.CanSendInvite() return true end
+function C_Calendar.IsActionPending() return WoWMock.calendar.pending end
+function C_Calendar.AreNamesReady() return WoWMock.calendar.namesReady end
 function C_Calendar.ContextMenuSelectEvent(offset, day, index)
     calLog("ContextMenuSelectEvent", offset, day, index)
     local list = calDay(offset, day)

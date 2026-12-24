@@ -819,11 +819,11 @@ Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Real
 
 ### Das Event-Format
 
-`eventhelper-events` Version 1, serverseitig `GET /api/ingest/events` (Token wie beim Upload). Die Antwort enthält die Events von jetzt − 6 Stunden bis + 28 Tage, aufsteigend nach Start, abgesagte mit `cancelled: true`; gelöschte fehlen. Das Sync-Tool lehnt eine höhere Version ab, sortiert noch einmal (Start, dann id) und schreibt `EventsData.lua` mit der globalen Variable `EventHelperSync_Events`:
+`eventhelper-events` Version 2 (Version 1 wird weiter gelesen), serverseitig `GET /api/ingest/events` (Token wie beim Upload). Die Antwort enthält die Events von jetzt − 6 Stunden bis + 28 Tage, aufsteigend nach Start, abgesagte mit `cancelled: true`; gelöschte fehlen. Das Sync-Tool lehnt eine Version über 2 ab, sortiert noch einmal (Start, dann id) und schreibt `EventsData.lua` mit der globalen Variable `EventHelperSync_Events`:
 
 ```jsonc
 {
-  "format": "eventhelper-events", "version": 1,
+  "format": "eventhelper-events", "version": 2,
   "generatedAt": 1791236400,           // Unix-Sekunden (der Server schickt ISO)
   "syncVersion": "1.20.2",
   "events": [{
@@ -836,12 +836,20 @@ Zurück geht `POST { "done": [{ "id", "via": "manual" | "mail", "by": "Name-Real
     "cancelled": false,
     "category": "Raid", "server": "Thunderstrike",   // "" = nicht anzeigen
     "gameVersion": "tbc",              // "tbc" | "forever" | "classic" | "" (kleingeschrieben)
-    "url": "https://..."
+    "url": "https://...",
+    "invites": {                       // optional (Version 2): nur für den Schlüssel der Raidleitung
+      "group": "Raid 1",               // "" = nur ein Raid; jeder Raid hat seinen eigenen Termin (eigene id)
+      "chars": [{ "name": "Devi Res", "class": "MAGE" }]   // Setup-Reihenfolge, ohne Bank und Abmeldungen
+    }
   }]
 }
 ```
 
+Version 2 liefert der Bot nur auf Anfrage: Das Sync-Tool ruft `GET /api/ingest/events?v=2` ab, ohne `?v` antwortet der Bot weiter mit Version 1 ohne `invites`.
+
 Der Kalender-Titel ist der Event-Titel, auf 31 Byte gekürzt (an einer Zeichengrenze). Die Beschreibung lautet „Angelegt von EventHelper. Anmeldung im Discord oder auf der Website[, Leitung: <Name>]. [EH <id>]".
+
+Mit `invites` lädt das Addon die Setup-Chars beim Anlegen gleich in den Kalender-Termin ein (`C_Calendar.EventInvite`, höchstens 99 neben dem eigenen Char, der eigene Char wird übersprungen). Steht der Termin schon, heißt der Knopf „Setup einladen": er öffnet den Termin, liest die Einladungsliste und lädt nur die fehlenden Chars nacheinander ein (alle 0,5 s, wartet bei `CALENDAR_ACTION_PENDING`). Im Kampf passiert nichts. Am Ende steht im Chat „N eingeladen, M schon eingeladen, K fehlgeschlagen". In Gruppen lädt das Addon niemanden ein.
 
 ### Aufbau des Addons
 
